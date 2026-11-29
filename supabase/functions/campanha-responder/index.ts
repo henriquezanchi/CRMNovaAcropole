@@ -81,10 +81,43 @@ function listaTags(v: unknown): string[] {
 
 async function campanhaDoLead(pessoa: string) {
     const { data } = await supabaseAdmin.from("campanha_fila")
-        .select("campanha_id, enviado_em, campanhas_whatsapp!inner(*)")
+        .select("campanha_id, enviado_em, evento_id, campanhas_whatsapp!inner(*)")
         .eq("pessoaIdentificador", pessoa).eq("status", "enviado").eq("campanhas_whatsapp.ativa", true)
         .order("enviado_em", { ascending: false }).limit(1).maybeSingle();
-    return data ? (data as any).campanhas_whatsapp : null;
+    if (!data) return null;
+    const c = (data as any).campanhas_whatsapp;
+    // Campanha contínua (29/11/2026): o assunto da campanha muda com a agenda da escola. Quem foi
+    // convidado para um evento continua sendo atendido sobre AQUELE evento enquanto ele não passa;
+    // quem recebeu mensagem de relacionamento (ou cujo evento já passou), em modo relacionamento.
+    if (c?.config?.continua) {
+        const evFila = (data as any).evento_id as number | null;
+        let ev: any = null;
+        if (evFila) {
+            const { data: e } = await supabaseAdmin.from("eventos").select("id, nome, data, hora").eq("id", evFila).maybeSingle();
+            if (e && e.data >= hojeBrasilia()) ev = e;
+        }
+        const escola = c.config.escola || c.filiais?.[0] || "";
+        const comuns = String(c.config.instrucoes || "").split("\n").filter((l: string) => /^- (Escola desta conversa|Curso de Filosofia para Viver)/.test(l));
+        if (ev) {
+            if (ev.id !== c.evento_id) {
+                return { ...c, evento_id: ev.id, evento_data_curta: `${String(ev.data).slice(8, 10)}/${String(ev.data).slice(5, 7)}`,
+                    config: { ...c.config, modo: "evento", instrucoes: [
+                        `- A campanha convidou para "${ev.nome}", na Nova Acrópole ${escola}, dia ${String(ev.data).slice(8, 10)}/${String(ev.data).slice(5, 7)}. Use só os dados do evento acima (descrição, data, hora, link).`,
+                        "- É importante se inscrever pelo link, porque as vagas são limitadas.",
+                        "- Valor do evento: se não estiver na descrição, nunca diga que é gratuito nem dê valor; diga que vai ver e já passa.",
+                        ...comuns].join("\n") } };
+            }
+            return c;
+        }
+        if (c.evento_id) {
+            return { ...c, evento_id: null, evento_com_artigo: null, evento_data_curta: null, config: { ...c.config, modo: "relacionamento", instrucoes: [
+                "- Esta não é uma campanha de convite para um evento específico: é uma conversa de relacionamento. A mensagem enviada perguntou o que a pessoa achou do último evento dela, se ela conseguiu ir ao evento em que se inscreveu, ou só se apresentou lembrando o interesse dela pela filosofia.",
+                "- Objetivo: ouvir com interesse genuíno. Uma pergunta por vez, mensagens curtas.",
+                "- Se a agenda tiver atividade da escola, pode convidar com nome, data, hora e link copiados da agenda. Sem atividade na agenda, nunca prometa nem invente.",
+                ...comuns].join("\n") } };
+        }
+    }
+    return c;
 }
 
 async function descreverEvento(eventoId: number) {

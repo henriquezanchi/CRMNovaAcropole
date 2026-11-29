@@ -11749,3 +11749,44 @@ não misturar com os casos das outras campanhas".
   real só ao número do admin, tela carregada localmente (lista, busca, chat em modo Portal com só o modelo do Portal).
   NÃO testado: mensagem real de aluno passando pelo webhook, Pix real (`/api/crm/pix`), clique na tela publicada com
   login, modelo aprovado (ainda PENDING).
+
+## Robô pausa por conversa (29/11/2026)
+
+Caso real Rayssa (27/11): pediu atendente, o robô respondeu "você já está falando com a equipe" e
+continuou respondendo depois que o Henrique entrou. Causa: o webhook chama `campanha-responder` direto
+(pessoa + mensagem), e só a varredura (`campanha_conversas_aguardando`) conferia a IA desligada/humano,
+olhando apenas a ÚLTIMA mensagem nossa.
+- `leads_inscricoes.robo_pausado_em/robo_pausado_por` (`migracao_robo_pausa_conversa.sql`, JÁ RODADA).
+  Pausa sozinho: mensagem de pessoa da equipe pelo CRM (`whatsapp-send`, `envioDeHumano()`), pedido de
+  atendente, ou `precisa_humano` do robô. Só volta quando alguém religa.
+- Botão "Robô ligado · Pausar" / "Robô pausado · Religar" no cabeçalho da conversa (WhatsApp Unificado,
+  `#wppRoboBtn`, e gaveta do lead, `#drawerRoboBtn`; `atualizarBotaoRoboWpp()`/`alternarRoboWpp()`).
+- `campanha-responder`: `motivoRoboFora()` no início e de novo antes de enviar (pausa, IA desligada,
+  qualquer mensagem da equipe em 48 h). `RE_PEDIDO_ATENDENTE` ("atendente", "falar com alguém",
+  "você é um robô/IA?") não passa pela IA: resposta fixa "Vou pedir para uma pessoa da equipe te
+  responder aqui mesmo", etiqueta "Campanha: Falar com atendente", aviso e pausa.
+- `reengajar-janela-fechando` também pula conversa pausada.
+
+## Campanhas contínuas, uma por escola (29/11/2026)
+
+Pedido do usuário: "não existe isso de 'termina amanhã'. Nós temos 250 mensagens por dia". Alto da
+Glória fica de fora por enquanto. `migracao_campanhas_continuas.sql` (JÁ RODADA): 11 campanhas
+`continua-<escola>` (`config.continua`, `fim_convites` 2099-12-31; Garavelo/Barra/Jataí começam 01/12,
+depois das campanhas de relacionamento), `campanha_parametros.teto_diario = 250`, `MARGEM_LIMITE = 0`
+(as 250 conversas do limite da Meta vão para campanhas), `campanha_fila.evento_id`.
+- `campanha-whatsapp` (`planejar`): `prepararContinuas()` escolhe o assunto do dia de cada escola: a
+  próxima atividade aberta nos próximos 21 dias com link e código do Ulisses (aula experimental >
+  abertura > palestra > curso/workshop; celebração/recepção de membros fora; 90% lotado fora) com
+  `convite_palestra`, ou relacionamento (`contato_ulisses` para quem foi a evento,
+  `pergunta_presenca_evento` para inscrito sem presença no último ano, senão `contato_inicial` via
+  `config.template_fallback`). Instruções do robô geradas por `instrucoesContinua()`.
+- As contínuas planejam por último: recebem o teto menos o que as outras campanhas planejaram hoje,
+  divididos por raiz do banco a convidar (`config.banco`), 1,5x com atividade; o que uma não usar passa
+  para as seguintes. Cada pessoa recebe no máximo um convite por campanha contínua.
+- `campanha-responder` (`campanhaDoLead()`): em contínua, quem foi convidado para um evento segue sendo
+  atendido sobre aquele evento enquanto ele não passa (`campanha_fila.evento_id`); depois, relacionamento.
+- Listas aptas em 29/11: Jardim América 7.713, Setor Universitário 5.364, Rio Verde 2.847, Garavelo 925,
+  Cidade Jardim 922, Setor Oeste 760, Barra 655, Goiânia II 514, Catalão 475, Eldorado 458, Jataí 64.
+- Para os 3 números novos: entram no rodízio de sempre (copiar modelos aprovados, pagamento, "Usar no
+  CRM"); o extra só soma capacidade com todos os modelos das contínuas aprovados (incluindo
+  `contato_inicial` e `pergunta_presenca_evento`).

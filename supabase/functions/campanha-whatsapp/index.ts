@@ -20,7 +20,7 @@ import { decifrarToken } from "../_shared/whatsapp-numeros.ts";
 const GRAPH_VERSION = Deno.env.get("WHATSAPP_GRAPH_API_VERSION") ?? "v21.0";
 const FUSO = "America/Sao_Paulo";
 // Folga para modelos fora das campanhas (aniversário, convites manuais, lembretes) no mesmo limite da Meta.
-const MARGEM_LIMITE = 20;
+const MARGEM_LIMITE = 0; // 29/11/2026: o usuário quer as 250 conversas do limite da Meta nas campanhas
 
 function json(body: unknown, status = 200) {
     return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -377,7 +377,8 @@ async function aplicarCotasPorProximidade(campanhas: any[], tetoEfetivo: number)
     const hoje = hojeBrasilia();
     const dinamicas = campanhas.filter((c) => c.config?.cota_por_proximidade);
     if (!dinamicas.length) return null;
-    const fixas = campanhas.filter((c) => !c.config?.cota_por_proximidade && hojeBrasilia() >= c.inicio && hojeBrasilia() <= c.fim_convites)
+    // Contínuas ficam de fora: recebem o que sobra depois (aplicarCotasContinuas).
+    const fixas = campanhas.filter((c) => !c.config?.cota_por_proximidade && !c.config?.continua && hojeBrasilia() >= c.inicio && hojeBrasilia() <= c.fim_convites)
         .reduce((t, c) => t + Number(c.cota_diaria || 0), 0);
     const disponivel = Math.max(0, tetoEfetivo - fixas);
     const dias = (fim: string) => Math.round((Date.parse(fim + "T12:00:00Z") - Date.parse(hoje + "T12:00:00Z")) / 86400000) + 1;
@@ -415,6 +416,121 @@ async function aplicarCotasPorProximidade(campanhas: any[], tetoEfetivo: number)
             await supabaseAdmin.from("campanhas_whatsapp").update({ cota_diaria: v }).eq("id", c.id);
             c.cota_diaria = v;
         }
+    }
+    return { disponivel, cotas: resumo };
+}
+
+// ---------------------------------------------------------------------------
+// Campanhas contínuas (29/11/2026, migracao_campanhas_continuas.sql): uma por escola, sem data de
+// fim. Todo dia, antes de planejar, cada uma escolhe o assunto (próxima atividade aberta da escola
+// nos próximos 21 dias, ou relacionamento) e recebe uma parte do teto do dia.
+// ---------------------------------------------------------------------------
+const DIAS_EVENTO_CONTINUA = 21;
+
+function prioridadeEventoContinua(ev: any): number {
+    const t = `${ev.tipo || ""} ${ev.nome || ""}`;
+    if (/experimental|aula inaugural/i.test(t)) return 1;
+    if (/abertura de turma|nova turma/i.test(t)) return 2;
+    if (/curso|workshop|oficina|orat[oó]ria|mini ?curso/i.test(t)) return 4;
+    return 3; // palestra e demais atividades abertas
+}
+
+function eventoComArtigo(ev: any, artigo: string | null): string {
+    const nome = String(ev.nome || "").trim().replace(/\s+/g, " ");
+    if (artigo) return `${artigo} ${nome}`;
+    if (/^(workshop|curso|mini ?curso|caf[eé]|encontro|cine|filosofilme)/i.test(nome)) return `o ${nome}`;
+    if (/^(oficina|aula|palestra|abertura|leitura|viv[eê]ncia)/i.test(nome)) return `a ${nome}`;
+    if (/orat[oó]ria/i.test(nome)) return `o curso "${nome}"`;
+    return `a palestra "${nome}"`;
+}
+
+function dataCurta(iso: string): string {
+    const [, m, d] = String(iso).split("-");
+    return `${d}/${m}`;
+}
+
+function instrucoesContinua(escola: string, ev: any): string {
+    const comuns = [
+        `- Escola desta conversa: Nova Acrópole ${escola}. Endereço, mensalidade e contato: use só os dados cadastrados da escola.`,
+        "- Curso de Filosofia para Viver: 1 aula por semana, de 2 horas, com intervalo de 20 minutos, duração de 4 a 6 meses. Valor: só a mensalidade cadastrada da escola, copiada exatamente. Turma nova ou aula experimental: só se estiver na agenda; nunca invente data.",
+    ];
+    if (ev) {
+        return [
+            `- A campanha convida para ${ev.com_artigo}, na Nova Acrópole ${escola}, dia ${dataCurta(ev.data)}${ev.hora ? `, às ${String(ev.hora).slice(0, 5).replace(":", "h")}` : ""}. Use só os dados do evento acima (descrição, data, hora, link).`,
+            "- É importante se inscrever pelo link, porque as vagas são limitadas.",
+            "- Valor do evento: se não estiver na descrição, nunca diga que é gratuito nem dê valor; diga que vai ver e já passa.",
+            ...comuns,
+        ].join("\n");
+    }
+    return [
+        "- Esta não é uma campanha de convite para um evento específico: é uma conversa de relacionamento. A mensagem enviada foi uma destas: perguntou o que a pessoa achou do último evento dela na escola; perguntou se ela conseguiu ir ao evento em que se inscreveu; ou só se apresentou, lembrando o interesse dela pela filosofia.",
+        "- Objetivo: ouvir com interesse genuíno. Pergunte que temas a interessam e como ela gostaria de continuar em contato com a filosofia. Uma pergunta por vez, mensagens curtas.",
+        "- Se a pessoa disser que não foi ao evento, acolha sem constranger e pergunte que tipo de atividade ou tema a interessaria.",
+        "- Se a agenda tiver atividade da escola, pode convidar com nome, data, hora e link copiados da agenda. Sem atividade na agenda, nunca prometa nem invente: diga que a escola vai avisar quando houver novidades.",
+        ...comuns,
+    ].join("\n");
+}
+
+async function proximoEventoDaEscola(escola: string): Promise<any | null> {
+    const hoje = hojeBrasilia();
+    const { data: evs } = await supabaseAdmin.from("eventos")
+        .select("id, nome, tipo, data, hora, capacidade, link_inscricao, evento_id_ulisses")
+        .eq("filial", escola).eq("ativo", true).gt("data", hoje).lte("data", somarDias(hoje, DIAS_EVENTO_CONTINUA))
+        .not("evento_id_ulisses", "is", null).not("link_inscricao", "is", null).order("data");
+    const candidatos: any[] = [];
+    for (const ev of evs || []) {
+        if (/celebra|confraterniza|recep[cç][aã]o de (novos )?membros|exclusiv|s[oó] para membros/i.test(`${ev.nome} ${ev.tipo || ""}`)) continue;
+        if (Number(ev.capacidade) > 0 && (await inscritosNoEvento(ev.id)) >= Number(ev.capacidade) * 0.9) continue;
+        candidatos.push(ev);
+    }
+    candidatos.sort((a, b) => prioridadeEventoContinua(a) - prioridadeEventoContinua(b) || String(a.data).localeCompare(String(b.data)));
+    const ev = candidatos[0];
+    if (!ev) return null;
+    const { data: t } = ev.tipo ? await supabaseAdmin.from("tipos_evento").select("artigo").eq("nome", ev.tipo).maybeSingle() : { data: null as any };
+    return { ...ev, com_artigo: eventoComArtigo(ev, t?.artigo || null) };
+}
+
+async function prepararContinuas(campanhas: any[]) {
+    const hoje = hojeBrasilia();
+    const resumo: Record<string, string> = {};
+    for (const c of campanhas) {
+        if (!c.config?.continua || hoje < c.inicio) continue;
+        const escola = c.config.escola || c.filiais?.[0];
+        const ev = await proximoEventoDaEscola(escola);
+        const config = { ...(c.config || {}), modo: ev ? "evento" : "relacionamento", instrucoes: instrucoesContinua(escola, ev),
+            presenca_desde: somarDias(hoje, -365), link_convite: ev?.link_inscricao || null };
+        const mudanca: any = ev
+            ? { evento_id: ev.id, template_convite: "convite_palestra", evento_com_artigo: ev.com_artigo, evento_data_curta: dataCurta(ev.data), config }
+            : { evento_id: null, template_convite: "contato_ulisses", evento_com_artigo: null, evento_data_curta: null, config };
+        await supabaseAdmin.from("campanhas_whatsapp").update(mudanca).eq("id", c.id);
+        Object.assign(c, mudanca);
+        resumo[c.slug] = ev ? `evento ${ev.id} (${ev.nome}, ${ev.data})` : "relacionamento";
+    }
+    return resumo;
+}
+
+// Divide o que sobra do teto (depois das campanhas com cota fixa/por proximidade) entre as
+// contínuas: peso = raiz do banco a convidar (config.banco, atualizado a cada planejamento),
+// 1,5x para quem tem atividade. Escola sem banco calculado ainda pesa como 400 pessoas.
+async function aplicarCotasContinuas(continuas: any[], disponivelBruto: number) {
+    if (!continuas.length) return null;
+    const disponivel = Math.max(0, disponivelBruto);
+    const banco = (c: any) => {
+        const b = c.config?.banco;
+        const n = b && typeof b === "object" ? Object.values(b).reduce((t: number, v: any) => t + (Number(v) || 0), 0) : 400;
+        return Math.max(0, Number(n));
+    };
+    const pesos = continuas.map((c) => ({ c, p: Math.sqrt(banco(c)) * (c.config?.modo === "evento" ? 1.5 : 1) }));
+    const soma = pesos.reduce((t, x) => t + x.p, 0);
+    const resumo: Record<string, number> = {};
+    let distribuido = 0;
+    const partes = pesos.map((x) => ({ c: x.c, ideal: soma ? disponivel * x.p / soma : 0 }));
+    for (const p of partes) { p.c.cota_diaria = Math.floor(p.ideal); distribuido += p.c.cota_diaria; }
+    let sobra = disponivel - distribuido;
+    for (const p of [...partes].sort((a, b) => (b.ideal % 1) - (a.ideal % 1))) { if (sobra <= 0) break; p.c.cota_diaria++; sobra--; }
+    for (const p of partes) {
+        resumo[p.c.slug] = p.c.cota_diaria;
+        await supabaseAdmin.from("campanhas_whatsapp").update({ cota_diaria: p.c.cota_diaria }).eq("id", p.c.id);
     }
     return { disponivel, cotas: resumo };
 }
@@ -536,7 +652,7 @@ async function planejar(c: any, forcar: boolean, qualidade: Qualidade, teto: { t
     // Resumo do banco a convidar, para o painel dos dirigentes (consulta cara, 1x por planejamento).
     const { data: banco } = await supabaseAdmin.rpc("campanha_banco_resumo", { p_campanha: c.id });
     if (banco) await supabaseAdmin.from("campanhas_whatsapp").update({ config: { ...(c.config || {}), banco, banco_em: new Date().toISOString() } }).eq("id", c.id);
-    return { campanha: c.slug, convites: gravados.convite, segundaTentativa: gravados.followup, intervaloSegundos: Math.round(intervalo / 1000), limiteMeta, freio };
+    return { campanha: c.slug, totalHoje: (jaPlanejados || 0) + gravados.convite + gravados.followup, convites: gravados.convite, segundaTentativa: gravados.followup, intervaloSegundos: Math.round(intervalo / 1000), limiteMeta, freio };
 }
 
 async function chamarEnvio(corpo: Record<string, unknown>) {
@@ -736,12 +852,17 @@ async function enviar() {
         let params: string[];
         if (precisaPresenca && !eventoPresente && c.config?.template_sem_presenca && it.tipo === "convite") {
             // Inscrita sem presença registrada: modelo que pergunta "Você conseguiu ir?".
-            const insc = await eventoInscritoSemPresenca(it.pessoaIdentificador, c.config?.ultimo_evento_desde || null);
+            const insc = await eventoInscritoSemPresenca(it.pessoaIdentificador, c.config?.ultimo_evento_desde || c.config?.presenca_desde || null);
             const desc = descreverEvento(insc);
             modelo = c.config.template_sem_presenca;
             params = desc ? [primeiroNome(lead), c.atendente, filialPrep, desc.de, desc.nome] : [];
         } else {
             params = paramsDoModelo(modelo, c, lead, filialPrep, eventoPresente);
+        }
+        if (!params.length && c.config?.template_fallback && it.tipo === "convite") {
+            // Campanha contínua (29/11/2026): sem evento para citar, apresentação geral (contato_inicial).
+            modelo = c.config.template_fallback;
+            params = paramsDoModelo(modelo, c, lead, filialPrep, null);
         }
         if (!params.length) { await finalizar("pulado", { motivo: "sem presença confirmada nem inscrição recente para o modelo" }); continue; }
         // Número que envia: o de menor ocupação do teto entre os que têm vaga e o modelo aprovado.
@@ -775,7 +896,8 @@ async function enviar() {
         if (envio.ok) {
             numero.usados24h++;
             numero.enviadosHoje++;
-            await finalizar("enviado", { enviado_em: momentoEnvio, wa_message_id: envio.dados?.wa_message_id ?? null, phone_number_id: numero.id });
+            await finalizar("enviado", { enviado_em: momentoEnvio, wa_message_id: envio.dados?.wa_message_id ?? null, phone_number_id: numero.id,
+                evento_id: c.evento_id && !c.config?.pos_evento && modelo === "convite_palestra" ? c.evento_id : null });
             if (c.evento_id && it.tipo === "convite" && !c.config?.pos_evento) {
                 await supabaseAdmin.from("evento_leads").upsert(
                     { evento_id: c.evento_id, pessoaIdentificador: it.pessoaIdentificador, resposta_convite: "pendente", origem: "crm" },
@@ -879,13 +1001,16 @@ Deno.serve(async (req) => {
             const campanhas = await campanhasAtivas();
             // O extra só soma capacidade quando tem aprovados TODOS os modelos de convite das campanhas ativas
             // (senão o planejamento contaria vagas que não podem ser usadas).
-            const modelosConvite = [...new Set(campanhas.flatMap((c: any) => [c.template_convite, c.config?.template_sem_presenca]
+            const modelosConvite = [...new Set(campanhas.filter((c: any) => !c.config?.continua || hojeBrasilia() >= c.inicio)
+                .flatMap((c: any) => [c.template_convite, c.config?.template_sem_presenca, c.config?.template_fallback]
                 .filter(Boolean).map((m: string) => chaveModelo(m, c.template_idioma))))];
             const capacidade = (n: NumeroPool) => (n.extra && !modelosConvite.every((m) => n.modelos?.has(m)) ? 0 : n.teto.efetivo);
             const teto = { teto: pool.reduce((t, n) => t + n.teto.teto, 0), efetivo: pool.reduce((t, n) => t + capacidade(n), 0) };
             const numeros = resumoPool(pool).map((r, k) => ({ ...r, capacidadePlanejada: capacidade(pool[k]),
                 modelosFaltando: pool[k].extra ? modelosConvite.filter((m) => !pool[k].modelos?.has(m)) : [] }));
+            const assuntosContinuas = await prepararContinuas(campanhas);
             const cotasProximidade = await aplicarCotasPorProximidade(campanhas, teto.efetivo);
+
             // Prioridade (18/11/2026, pedido do usuário): aula experimental > abertura de turma > curso pago >
             // outro evento > relacionamento > pós-evento. Quem vem antes planeja antes e não perde vaga do teto do dia.
             // Mesma regra de prioridadeCampanha() em js/planejamento-mensagens.js.
@@ -894,8 +1019,30 @@ Deno.serve(async (req) => {
             const evPorId = new Map((evs || []).map((e: any) => [e.id, e]));
             campanhas.sort((x: any, y: any) => prioridadeCampanha(x, evPorId.get(x.evento_id)) - prioridadeCampanha(y, evPorId.get(y.evento_id))
                 || Number(y.cota_diaria) - Number(x.cota_diaria) || Number(x.id) - Number(y.id));
-            for (const c of campanhas) saida.push(await planejar(c, Boolean(corpo.forcar), qualidade, teto));
-            return json({ ok: true, qualidade, teto, numeros, cotasProximidade, planejado: saida });
+            // Campanhas contínuas planejam por último e ficam com tudo o que as outras não usaram hoje;
+            // o que uma contínua não usar (lista da escola acabou) passa para as contínuas seguintes.
+            const ehContinuaHoje = (c: any) => !!c.config?.continua && hojeBrasilia() >= c.inicio && hojeBrasilia() <= c.fim_convites;
+            const outrasCampanhas = campanhas.filter((c: any) => !ehContinuaHoje(c));
+            const continuasHoje = campanhas.filter(ehContinuaHoje);
+            for (const c of outrasCampanhas) saida.push(await planejar(c, Boolean(corpo.forcar), qualidade, teto));
+            let cotasContinuas: any = null;
+            if (continuasHoje.length) {
+                const hoje = hojeBrasilia();
+                const ids = outrasCampanhas.map((c: any) => c.id);
+                const { count: usadasOutras } = ids.length ? await supabaseAdmin.from("campanha_fila").select("id", { count: "exact", head: true })
+                    .in("campanha_id", ids).neq("status", "cancelado")
+                    .gte("agendado_para", instanteBrasilia(hoje, "00:00").toISOString()).lt("agendado_para", instanteBrasilia(somarDias(hoje, 1), "00:00").toISOString())
+                    : { count: 0 };
+                cotasContinuas = await aplicarCotasContinuas(continuasHoje, teto.efetivo - (usadasOutras || 0));
+                let sobraContinuas = 0;
+                for (const c of continuasHoje) {
+                    if (sobraContinuas > 0) c.cota_diaria = Number(c.cota_diaria || 0) + sobraContinuas;
+                    const r: any = await planejar(c, Boolean(corpo.forcar), qualidade, teto);
+                    sobraContinuas = r.jaPlanejado != null ? 0 : Math.max(0, Number(c.cota_diaria || 0) - Number(r.totalHoje ?? 0));
+                    saida.push(r);
+                }
+            }
+            return json({ ok: true, qualidade, teto, numeros, cotasProximidade, cotasContinuas, assuntosContinuas, planejado: saida });
         }
         if (corpo.acao === "enviar") return json({ ok: true, enviados: await enviar() });
         if (corpo.acao === "modelos") return json({ ok: true, modelos: await listarModelos() });
