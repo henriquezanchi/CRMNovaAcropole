@@ -11835,6 +11835,12 @@ depois das campanhas de relacionamento), `campanha_parametros.teto_diario = 250`
   Depois das 3 mensagens (ex-aluno) o robô continua convidando para atividades e avisa o admin uma vez
   (`log_atividade.acao='aniversario_conversa_continua'`). Assunto delicado / quer voltar: só aviso + lembrete, o
   robô continua.
-- **Avisos ao admin:** CallMeBot primeiro (grátis); mensagem pelo número do CRM só se ele não estiver configurado
-  ou falhar. Os segredos `CALLMEBOT_PHONE`/`CALLMEBOT_APIKEY` existem no Portal NA (`portal-na/.env`) e ainda
-  precisam ser copiados para o Supabase do CRM.
+- **Avisos ao admin:** CallMeBot primeiro (grátis; segredos `CALLMEBOT_PHONE`/`CALLMEBOT_APIKEY` copiados do Portal NA
+  em 29/11); mensagem pelo número do CRM só se ele falhar.
+- **Frases do aniversário (ajuste do usuário):** sem emoji (o código tira); 2ª "Ah, show! Bom demais saber que está
+  bem!"; 3ª com saudade "Imagino que sim, realmente é algo que mexe com a gente."; com motivo tranquilo, a 2ª pergunta
+  é sobre ele ("Aqui consta que você se mudou, para onde foi mesmo? Pergunto pois temos escolas em várias cidades.");
+  "você sabe por que parei?" → só "Desculpe a falta de cortesia, mas não estou recordando agora."; acha que fala
+  com o Henrique → "Oii, como estão as coisas? Que bom falar com você!" (fixo no código), robô pausado até religar
+  e aviso. Sem atividade na agenda: diz que não há, indica o Instagram da escola (`filiais.instagram`, agora na
+  lista de escolas de todas as campanhas) e nunca promete verificar depois.

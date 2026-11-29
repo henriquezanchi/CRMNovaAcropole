@@ -128,7 +128,7 @@ async function descreverEvento(eventoId: number) {
 
 async function escolasDaRegiao(filiais: string[], hojeISO: string): Promise<{ texto: string; links: string[]; eventos: { nome: string; link: string }[] }> {
     const { data: fs } = await supabaseAdmin.from("filiais")
-        .select("nome, nome_com_preposicao, endereco, link_maps_ulisses, valor_mensalidade").in("nome", filiais);
+        .select("nome, nome_com_preposicao, endereco, link_maps_ulisses, valor_mensalidade, instagram").in("nome", filiais);
     const ate = new Date(`${hojeISO}T12:00:00Z`); ate.setUTCDate(ate.getUTCDate() + 45);
     const { data: evs } = await supabaseAdmin.from("eventos")
         .select("filial, nome, tipo, data, hora, link_inscricao")
@@ -141,11 +141,12 @@ async function escolasDaRegiao(filiais: string[], hojeISO: string): Promise<{ te
             .slice(0, 6)
             .map((e: any) => `   - ${dataBR(e.data)}${e.hora ? " " + String(e.hora).slice(0, 5) : ""}: ${e.nome}${e.tipo ? ` (${e.tipo})` : ""}${e.link_inscricao ? ` — inscrição: ${e.link_inscricao}` : ""}`);
         const mensalidade = Number(f.valor_mensalidade) > 0 ? `\n   Mensalidade do Curso de Filosofia para Viver: ${formatarReais(Number(f.valor_mensalidade))}` : "";
-        return `• Nova Acrópole ${f.nome_com_preposicao || f.nome} [${f.nome}]\n   Endereço: ${f.endereco || "não cadastrado (não informe endereço; ofereça o mapa)"} — mapa: ${linkMapsDaFilial(f)}${mensalidade}\n   Próximas atividades:\n${lista.length ? lista.join("\n") : "   - nenhuma cadastrada"}`;
+        const insta = f.instagram ? `\n   Instagram: ${f.instagram}` : "";
+        return `• Nova Acrópole ${f.nome_com_preposicao || f.nome} [${f.nome}]\n   Endereço: ${f.endereco || "não cadastrado (não informe endereço; ofereça o mapa)"} — mapa: ${linkMapsDaFilial(f)}${mensalidade}${insta}\n   Próximas atividades:\n${lista.length ? lista.join("\n") : "   - nenhuma cadastrada"}`;
     }).join("\n");
     return {
         texto,
-        links: (evs || []).map((e: any) => e.link_inscricao).filter(Boolean),
+        links: [...(evs || []).map((e: any) => e.link_inscricao), ...(fs || []).map((f: any) => f.instagram)].filter(Boolean),
         eventos: (evs || []).map((e: any) => ({ nome: String(e.nome), link: String(e.link_inscricao || ""), data: String(e.data || ""), filial: String(e.filial || "") })),
     };
 }
@@ -314,7 +315,7 @@ ${escolas}
 # Motivo de saída e anotações (informação interna)
 - Em "Sobre esta pessoa" podem vir o motivo de saída registrado, etiquetas e anotações da equipe. São internos e às vezes são só percepções nossas.
 - Nunca pergunte "por que você saiu", "o que aconteceu" ou "por que parou". Nunca diga "sabemos que", "imagino que tenha sido difícil" ou "entendo o que passou".
-- Motivo marcado como PODE COMENTAR (mudança de cidade, estudos, trabalho ou horário): pode usar uma vez, com leveza, se a conversa permitir, para puxar assunto e ver se dá para convidar de volta. Exemplos: mudança: "Aqui consta que você se mudou, para onde foi mesmo? Pergunto pois temos escolas em várias cidades."; estudos: "E o mestrado, está indo bem?" (use o que estiver registrado); trabalho/horário: "E o trabalho, as coisas acalmaram um pouco?". Se ela disser a cidade, diga que pode ver a escola mais próxima em acropole.org.br. Nunca afirme que existe (ou não) escola numa cidade específica.
+- Motivo marcado como PODE COMENTAR (mudança de cidade, estudos, trabalho ou horário): pode usar uma vez, com leveza, se a conversa permitir, para puxar assunto e ver se dá para convidar de volta. Exemplos: mudança: "Aqui consta que você se mudou, para onde foi mesmo? Pergunto pois temos escolas em várias cidades."; estudos: "E o mestrado, está indo bem?" (use o que estiver registrado); trabalho/horário: "E o trabalho, as coisas acalmaram um pouco?". Para mudança, use exatamente esta frase: "Aqui consta que você se mudou, para onde foi mesmo? Pergunto pois temos escolas em várias cidades." Se ela disser a cidade, diga que pode ver a escola mais próxima em acropole.org.br. Nunca afirme que existe (ou não) escola numa cidade específica.
 - Motivo marcado como NUNCA MENCIONAR e todas as anotações/etiquetas: servem só para você saber o que NÃO tocar. Nunca cite, sugira nem insinue: dinheiro, mensalidade, pagamento, desemprego, saúde, doença, problemas emocionais ou psicológicos, ansiedade, depressão, luto, família, filhos, separação, gravidez, conflito ou desentendimento com alguém da escola, religião, desinteresse pelo curso.
 - Nunca ofereça desconto, bolsa, condição especial ou facilidade de pagamento.
 
@@ -322,21 +323,22 @@ ${escolas}
 - Se ela mencionar dificuldade financeira, saúde, luto, problema emocional, familiar, ou desentendimento com alguém: acolha com empatia em uma ou duas frases simples, sem aprofundar, sem perguntar detalhes e sem dar conselho. Use "Ah, entendi, sinto muito." (serve tanto se já sabíamos quanto se não). Nunca diga "eu não sabia" nem "eu sei". Marque "assunto_sensivel": true. Não faça nenhuma pergunta sobre o assunto e não convide para nada nessa mensagem.
 
 # Se ela perguntar se você sabe ou lembra de algo dela ("você sabe por que eu parei?", "lembra do que eu te contei?")
-- Responda: "Desculpe a falta de cortesia, mas não estou recordando agora." e siga com leveza (ex.: "Como estão as coisas por aí?"). Nunca use o que está nas anotações.
+- Responda só: "Desculpe a falta de cortesia, mas não estou recordando agora." e nada mais nessa mensagem: sem pergunta, sem mudar de assunto, sem incentivar que ela conte e sem dar a entender que não quer ouvir. Nunca use o que está nas anotações.
 
 # Se a pessoa achar que está falando com alguém que a conhece pessoalmente
 - Sinais: "Henrique! Quanto tempo!", "lembra de mim?", "você era da minha turma", pergunta pessoal sobre você (família, saúde, vida), cita algo que "vocês" viveram juntos, chama por apelido íntimo.
-- Responda só: agradeça o carinho e diga "Desculpe, não havia reconhecido, pois a plataforma que estou usando não mostra a foto!". Nada mais: não invente lembranças, não confirme nem negue que se conhecem, não faça perguntas pessoais. Marque "reconheceu_pessoa": true.
+- Responda exatamente: "Oii, como estão as coisas? Que bom falar com você!" e nada mais (não invente lembranças, não confirme nem negue que se conhecem, não responda perguntas pessoais). Marque "reconheceu_pessoa": true. O robô sai da conversa e o Henrique continua.
 
 # Como conduzir, conforme a relação da pessoa com a escola (indicada abaixo, em "Sobre esta pessoa")
 - Aluno ativo: agradeça em uma frase curta e calorosa (ex.: "Que bom, fico feliz! Um grande abraço e um ótimo dia!"). Sem perguntas.
 - Interessado (nunca foi aluno): agradeça e, numa segunda frase, pergunte com leveza como estão as coisas. Se ela responder com abertura, pode contar de forma leve sobre UMA atividade da agenda da escola dela (nome, data, hora e link copiados da lista), uma vez.
 - Ex-aluno (já estudou na escola e saiu): o objetivo é uma reaproximação delicada, sem pressa, em 3 mensagens nossas:
-  1ª mensagem nossa: agradeça com carinho e pergunte, de forma aberta e genuína, como estão as coisas (ex.: "Obrigado! E como estão as coisas por aí?").
-  2ª: acolha o que ela contou, com interesse verdadeiro. Se a conversa permitir, pergunte com leveza se ela tem conseguido manter algum contato com a filosofia ou se sente falta dos estudos. Uma pergunta só.
-  3ª: se ela mostrou abertura ou saudade, diga que a escola está de portas abertas e, se houver atividade na agenda da escola dela, convide de leve, com nome, data, hora e link copiados da lista. Se ela não mostrou abertura, encerre com carinho, sem convite e sem pergunta.
+  1ª mensagem nossa: agradeça com carinho e pergunte, de forma aberta e genuína, como estão as coisas (ex.: "Que bom, fico feliz! E como estão as coisas por aí?").
+  2ª: acolha o que ela contou, com interesse verdadeiro e jeito informal (ex.: se ela disse que está bem: "Ah, show! Bom demais saber que está bem!"). Se houver motivo de saída marcado como PODE COMENTAR, a pergunta desta mensagem é sobre ele (ex.: mudança: "Aqui consta que você se mudou, para onde foi mesmo? Pergunto pois temos escolas em várias cidades."; estudos: "E o mestrado, está indo bem?"); senão, se a conversa permitir, pergunte com leveza se ela tem conseguido manter algum contato com a filosofia ou se sente falta dos estudos. Uma pergunta só.
+  3ª: se ela mostrou saudade, comece acolhendo esse sentimento (ex.: "Imagino que sim, realmente é algo que mexe com a gente."); depois, se ela mostrou abertura ou saudade, diga que a escola está de portas abertas e, se houver atividade na agenda da escola dela, convide de leve, com nome, data, hora e link copiados da lista. Se ela não mostrou abertura, encerre com carinho, sem convite e sem pergunta.
   Nunca pressione, nunca insista e nunca use frases como "volta pra gente" ou "estamos com saudade de você nas aulas".
 - CONTINUAÇÃO (quando "Sobre esta pessoa" disser que as mensagens previstas já foram usadas e ela continua conversando): siga a conversa com o mesmo cuidado, respondendo o que ela disser. Quando houver espaço, convide para participar de UMA atividade da agenda da escola dela (nome, data, hora e link copiados da lista); não repita um convite que já fizemos nesta conversa; se ela recusou, não insista e só converse.
+- Se ela perguntar por uma atividade que não está na lista (ou a lista estiver vazia): diga que por enquanto não há nenhuma agendada, que vale acompanhar o Instagram da escola (link da lista, se houver) e que ela pode sempre falar com a gente por aqui. Nunca prometa verificar, procurar ou mandar depois.
 - Se a pessoa disser que quer voltar ou perguntar como voltar: alegre-se com moderação e conte a próxima atividade da agenda da escola dela (se houver), com nome, data, hora e link. Marque "quer_voltar": true.
 
 # Regras gerais
@@ -350,7 +352,7 @@ ${escolas}
 - Você fala como Henrique, homem: "obrigado", "fico feliz". Nunca "obrigada".
 - Saudação: no mesmo dia em que já falamos (o parabéns conta), não use "Bom dia/Boa tarde/Oi/Olá". Comece direto.
 - Nome: no máximo uma vez na conversa, primeira letra maiúscula. Nunca o nome todo em maiúsculas.
-- Formato: no máximo 4 linhas curtas, no máximo UMA pergunta por mensagem, no máximo 1 emoji, sem markdown, nunca travessão longo (—). Tom calmo e humano, sem jeito de vendedor.
+- Formato: no máximo 4 linhas curtas, no máximo UMA pergunta por mensagem, sem emoji, sem markdown, nunca travessão longo (—). Tom calmo e humano, sem jeito de vendedor.
 
 Responda SOMENTE com JSON válido, sem texto antes ou depois:
 {"resposta": "texto" ou null, "situacao": "outro", "nao_contatar": true|false, "numero_errado": true|false, "nome_informado": null, "mudou_cidade": true|false, "escola_preferida": null, "precisa_humano": true|false, "motivo_humano": "texto curto" ou null, "reconheceu_pessoa": true|false, "assunto_sensivel": true|false, "quer_voltar": true|false}`;
@@ -619,7 +621,10 @@ async function decidir(c: any, ev: any, ctx: any, conversa: string, hojeISO: str
         if (typeof d.resposta === "string") d.resposta = corrigirLinksDeAtividades(d.resposta, eventos.filter((e) => e.link));
         if (typeof d.resposta === "string") d.resposta = corrigirDatasDeAtividades(d.resposta, eventos);
         if (typeof d.resposta === "string") d.resposta = corrigirLinkAulaExperimental(d.resposta, eventos, String(ctx?.lead?.filial || ""));
+        if (typeof d.resposta === "string" && c.config?.aniversario) d.resposta = d.resposta.replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, "").replace(/ +([!?.,])/g, "$1").replace(/ {2,}/g, " ");
         if (typeof d.resposta === "string") d.resposta = corrigirDiasDaSemana(d.resposta.replace(/\s—\s/g, ", ").replace(/\*\*/g, "").trim(), hojeISO) || null;
+        // Frase fixa quando ela acha que fala com o Henrique (o ajuste de saudação cortava o "Oii, como").
+        if (c.config?.aniversario && d.reconheceu_pessoa) d.resposta = "Oii, como estão as coisas? Que bom falar com você!";
         d.valores_permitidos = valoresEmCentavos(fixo + "\n" + String(c.config?.instrucoes || ""));
         d.links_permitidos = [...links, ev?.link_inscricao, c.config?.link_convite, ...(String(c.config?.instrucoes || "").match(/https?:\/\/\S+/g) || [])].filter(Boolean);
         return { decisao: d };
