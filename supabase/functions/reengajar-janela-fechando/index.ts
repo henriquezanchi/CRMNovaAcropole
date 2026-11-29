@@ -450,6 +450,10 @@ Deno.serve(async (req) => {
             .select("id, campanhas_whatsapp!inner(ativa)", { count: "exact", head: true })
             .eq("pessoaIdentificador", item.pessoaIdentificador).eq("status", "enviado").eq("campanhas_whatsapp.ativa", true);
         if (emCampanha) continue;
+        // Robô pausado nesta conversa (alguém da equipe assumiu ou o contato pediu atendente).
+        const { data: pausa } = await supabaseAdmin.from("leads_inscricoes").select("robo_pausado_em")
+            .eq("pessoaIdentificador", item.pessoaIdentificador).maybeSingle();
+        if (pausa?.robo_pausado_em) continue;
         // Áudio ainda não transcrito (ou foto sem legenda) na última mensagem do
         // lead: o robô não sabe o que a pessoa disse. Não responde às cegas;
         // tenta de novo na próxima rodada (a transcrição roda a cada 2 min).

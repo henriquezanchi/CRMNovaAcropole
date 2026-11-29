@@ -373,6 +373,14 @@ Deno.serve(async (req) => {
     // Alguém da equipe respondeu um aluno do Portal (pela seção Portal ou pela conversa do cadastro): o robô do
     // Portal sai da conversa. Só atualiza conversa que já está na seção (não cria; ver portal-responder).
     if (["texto", "imagem", "documento", "audio"].includes(tipo) && envioDeHumano(atendenteNome, origemEnvio)) {
+        // Uma pessoa da equipe assumiu a conversa: o robô da campanha pausa nela até alguém religar.
+        const pidHumano = pessoaIdentificador ?? pessoaRegistro ?? null;
+        if (pidHumano) {
+            await supabaseAdmin.from("leads_inscricoes")
+                .update({ robo_pausado_em: new Date().toISOString(), robo_pausado_por: atendenteNome })
+                .eq("pessoaIdentificador", pidHumano).is("robo_pausado_em", null)
+                .then(() => {}, () => {});
+        }
         const chaveDestino = chaveTelefone(numeroE164);
         if (chaveDestino) {
             await supabaseAdmin.from("portal_atendimentos")

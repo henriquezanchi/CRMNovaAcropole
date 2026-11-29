@@ -4690,6 +4690,7 @@ function abrirGaveta(id, opcoes = {}) {
         : lead.pessoaNome;
     document.getElementById('drawer-subtitle').innerText = montarSubtituloDrawer(lead);
     document.getElementById('drawer-chat-header').innerText = `${lead.pessoaNome} (${lead.pessoaTelefoneDDD || ''} ${lead.pessoaTelefoneNumero || ''})`;
+    if (typeof atualizarBotaoRoboWpp === 'function') atualizarBotaoRoboWpp(lead.pessoaIdentificador, 'drawerRoboBtn');
 
     document.getElementById('drawer-como-prefere-chamado').value = lead.como_prefere_ser_chamado || '';
     document.getElementById('drawer-tel-ddd').value = lead.pessoaTelefoneDDD || '';

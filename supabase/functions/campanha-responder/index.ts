@@ -578,8 +578,11 @@ async function aplicarDecisao(pessoa: string, c: any, ev: any, d: any, filialLea
     if (d.precisa_humano) {
         await alterarTags(pessoa, { adicionar: ["Campanha: Falar com atendente"] });
         await avisarAtendimentoPendente(`🔔 CRM: ${(c.nome || "Campanha").replace(/^Nova turma do Curso de Filosofia para Viver/i, "Nova turma")}\n${filialLead || ""} — ${d.motivo_humano || "pediu atendimento"}\nResponder no CRM (Mensagens).`);
-        await supabaseAdmin.from("leads_inscricoes").update({ lembrete_em: hojeBrasilia(), lembrete_nota: `Campanha ${c.nome}: ${d.motivo_humano || "pediu atendimento"}` })
-            .eq("pessoaIdentificador", pessoa);
+        // A conversa passou para uma pessoa: o robô pausa nela até alguém religar no CRM.
+        await supabaseAdmin.from("leads_inscricoes").update({
+            lembrete_em: hojeBrasilia(), lembrete_nota: `Campanha ${c.nome}: ${d.motivo_humano || "pediu atendimento"}`,
+            robo_pausado_em: new Date().toISOString(), robo_pausado_por: d.pediu_atendente ? "Pedido de atendente" : "Passado para atendente",
+        }).eq("pessoaIdentificador", pessoa);
     }
     if (d.escola_preferida && d.escola_preferida !== filialLead) {
         const nota = `Campanha ${c.nome}: prefere a unidade ${d.escola_preferida}.`;
@@ -614,9 +617,34 @@ async function eventoDaPerguntaDePresenca(pessoa: string, c: any) {
     return id ? await descreverEvento(id) : null;
 }
 
+// O robô fica fora da conversa quando: alguém pausou no CRM (ou ele mesmo passou para
+// atendente), a IA foi desligada nesta conversa, ou uma pessoa da equipe escreveu nas
+// últimas 48 h. Caso real 27/11 (Rayssa): o webhook chamava o robô direto e só a
+// varredura conferia isso; ele continuou respondendo depois que o Henrique entrou.
+async function motivoRoboFora(pessoa: string): Promise<string | null> {
+    const { data: l } = await supabaseAdmin.from("leads_inscricoes").select("robo_pausado_em, ia_sugestao_resposta")
+        .eq("pessoaIdentificador", pessoa).maybeSingle();
+    if (l?.robo_pausado_em) return "robô pausado nesta conversa";
+    if (l?.ia_sugestao_resposta === false) return "IA desligada nesta conversa";
+    const { data: equipe } = await supabaseAdmin.from("usuarios_crm").select("nome").eq("ativo", true);
+    const nomes = (equipe || []).map((u: any) => u.nome).filter((n: string) => n && n !== "Scraper Automatico");
+    if (!nomes.length) return null;
+    const { count } = await supabaseAdmin.from("mensagens_whatsapp").select("id", { count: "exact", head: true })
+        .eq("pessoaIdentificador", pessoa).eq("direcao", "saida").neq("wa_status", "falhou")
+        .gt("criado_em", new Date(Date.now() - 48 * 3600_000).toISOString()).in("atendente_nome", nomes);
+    return count ? "uma pessoa da equipe está nesta conversa" : null;
+}
+
+// Pedido explícito para falar com uma pessoa (ou desconfiança de que é robô): não passa
+// pela IA. Resposta fixa e a conversa vai para a equipe.
+const RE_PEDIDO_ATENDENTE = /(?<![a-zà-ú])(atendente|atendimento humano|falar com (algu[eé]m|uma pessoa|uma atendente|um atendente|um humano|o respons[aá]vel|a secretaria)|pessoa de verdade|pessoa real|ser humano|humano|(voc[eê] )?[eé] (uma? )?(rob[oô]|bot|ia|intelig[eê]ncia artificial|m[aá]quina)|(isso|aqui) [eé] (uma? )?(rob[oô]|bot|ia|autom[aá]tico)|t[oô] falando com (uma? )?(rob[oô]|bot|ia|m[aá]quina)|resposta autom[aá]tica)(?![a-zà-ú])/i;
+const TEXTO_PEDIDO_ATENDENTE = "Claro! Vou pedir para uma pessoa da equipe te responder aqui mesmo. Só um instante.";
+
 async function responder(pessoa: string, mensagemId: number | null, esperaSegundos: number) {
     let c = await campanhaDoLead(pessoa);
     if (!c) return { pessoa, pulado: "fora de campanha ativa" };
+    const fora = await motivoRoboFora(pessoa);
+    if (fora) return { pessoa, pulado: fora };
     const { data: ultima } = await supabaseAdmin.from("mensagens_whatsapp")
         .select("id, direcao, tipo, criado_em").eq("pessoaIdentificador", pessoa).neq("wa_status", "falhou")
         .order("criado_em", { ascending: false }).limit(1).maybeSingle();
@@ -680,6 +708,18 @@ async function responder(pessoa: string, mensagemId: number | null, esperaSegund
     const nossaUltima = [...h.msgs].reverse().find((m: any) => m.direcao === "saida");
     const retomada = nossaUltima && hojeBrasilia(new Date(nossaUltima.criado_em)) !== hojeISO ? saudacaoDoHorario() : null;
     const mesmoDia = !!nossaUltima && !retomada;
+    const { data: recentes } = await supabaseAdmin.from("mensagens_whatsapp").select("direcao, corpo_texto")
+        .eq("pessoaIdentificador", pessoa).neq("wa_status", "falhou").order("criado_em", { ascending: false }).limit(6);
+    const textoNovoDela: string[] = [];
+    for (const m of recentes || []) { if (m.direcao !== "entrada") break; textoNovoDela.push(String(m.corpo_texto || "")); }
+    if (RE_PEDIDO_ATENDENTE.test(textoNovoDela.join(" "))) {
+        const envio = await enviar({ pessoaIdentificador: pessoa, tipo: "texto", texto: TEXTO_PEDIDO_ATENDENTE });
+        const dAt = { resposta: TEXTO_PEDIDO_ATENDENTE, situacao: "outro", precisa_humano: true, pediu_atendente: true, motivo_humano: "pediu para falar com uma pessoa" };
+        await aplicarDecisao(pessoa, c, ev, dAt, ctx.lead.filial);
+        await supabaseAdmin.from("campanha_respostas_bot").update({ status: envio.ok ? "pedido_atendente" : "falha_envio: " + String(envio.erro || "").slice(0, 200), resposta: TEXTO_PEDIDO_ATENDENTE, decisao: dAt, respondido_em: new Date().toISOString() })
+            .eq("mensagem_id", ultima.id);
+        return { pessoa, status: "pedido_atendente" };
+    }
     const r = await decidir(c, ev, ctx, h.texto, hojeISO, retomada, mesmoDia);
     if (r.erro) {
         await supabaseAdmin.from("campanha_respostas_bot").delete().eq("mensagem_id", ultima.id);
@@ -699,6 +739,7 @@ async function responder(pessoa: string, mensagemId: number | null, esperaSegund
         const { data: agora } = await supabaseAdmin.from("mensagens_whatsapp").select("id")
             .eq("pessoaIdentificador", pessoa).neq("wa_status", "falhou").order("criado_em", { ascending: false }).limit(1).maybeSingle();
         if (agora?.id !== ultima.id) status = "ultrapassada";
+        else if (await motivoRoboFora(pessoa)) status = "pausado_durante";
         else {
             // Texto (com o link) primeiro, arte depois: se a execução cair no meio,
             // o essencial já saiu (caso real 04/11: só a arte chegou e o texto não).

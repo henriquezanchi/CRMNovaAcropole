@@ -5241,6 +5241,7 @@ function renderizarTagsWpp(leadId) {
 
     container.innerHTML = `
         <div style="display:flex; flex-wrap:wrap; gap:4px; align-items:center; padding:6px 12px; border-bottom:1px solid var(--border-color); background:#fafafa;">
+            <span id="wppRoboBtn"></span>
             ${badges}
             <button class="btn-add-tag" style="font-size:10.5px; padding:3px 8px;" onclick="abrirFormNovaTagWpp('${leadId}')"><i class="fa-solid fa-plus"></i> Tag</button>
             <span id="wppTagFormInline" style="display:none; gap:4px; align-items:center;">
@@ -5264,6 +5265,7 @@ function renderizarTagsWpp(leadId) {
             <button class="btn-secondary" style="margin-left:auto; font-size:10.5px; padding:3px 8px; color:#991b1b;" onclick="excluirLeadWpp('${leadId}')" title="Mover pra Lixeira (30 dias pra restaurar)"><i class="fa-solid fa-trash"></i> Excluir Lead</button>
         </div>
     `;
+    atualizarBotaoRoboWpp(leadId, 'wppRoboBtn');
 }
 
 // Pedido do usuário (2026-10-01): "preciso encaminhar contatos no crm...
@@ -5628,6 +5630,34 @@ async function confirmarNumeroErradoWpp(leadId) {
     if (typeof renderizarContatosWpp === 'function') renderizarContatosWpp(searchEl ? searchEl.value : '');
 
     avisar(mensagemFinal);
+}
+
+// Robô da campanha por conversa (29/11/2026, caso real Rayssa): pausa sozinho quando
+// alguém da equipe manda mensagem, quando o contato pede atendente ou quando o robô passa
+// a conversa para a equipe; só volta quando alguém religa aqui.
+async function atualizarBotaoRoboWpp(leadId, containerId) {
+    const alvo = document.getElementById(containerId);
+    if (!alvo || !leadId) return;
+    const { data: l } = await window.supabaseClient.from('leads_inscricoes')
+        .select('robo_pausado_em, robo_pausado_por').eq('pessoaIdentificador', leadId).maybeSingle();
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    if (l?.robo_pausado_em) {
+        const quando = new Date(l.robo_pausado_em).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+        el.innerHTML = `<button class="btn-toggle" style="font-size:10.5px; padding:3px 8px; background:#fef3c7; color:#92400e; border-color:#f59e0b;" title="Pausado em ${escapeHTML(quando)}${l.robo_pausado_por ? ' — ' + escapeHTML(l.robo_pausado_por) : ''}. Clique para o robô voltar a responder esta conversa." onclick="alternarRoboWpp('${leadId}', false, '${containerId}')"><i class="fa-solid fa-pause"></i> Robô pausado · Religar</button>`;
+    } else {
+        el.innerHTML = `<button class="btn-toggle" style="font-size:10.5px; padding:3px 8px; background:#dcfce7; color:#166534; border-color:#22c55e;" title="O robô responde esta conversa sozinho. Clique para pausar (ele também pausa sozinho quando você manda uma mensagem)." onclick="alternarRoboWpp('${leadId}', true, '${containerId}')"><i class="fa-solid fa-robot"></i> Robô ligado · Pausar</button>`;
+    }
+}
+
+async function alternarRoboWpp(leadId, pausar, containerId) {
+    const quem = (typeof obterNomeAtendente === 'function' ? obterNomeAtendente() : '') || 'Equipe';
+    const { error } = await window.supabaseClient.from('leads_inscricoes')
+        .update(pausar ? { robo_pausado_em: new Date().toISOString(), robo_pausado_por: quem } : { robo_pausado_em: null, robo_pausado_por: null })
+        .eq('pessoaIdentificador', leadId);
+    if (error) { avisar('Erro ao salvar: ' + error.message); return; }
+    if (typeof registrarLogAtividade === 'function') registrarLogAtividade(pausar ? 'robo_pausado' : 'robo_religado', { pessoaIds: [leadId] });
+    atualizarBotaoRoboWpp(leadId, containerId);
 }
 
 async function alternarSugestaoIaLead(leadId, valor) {
