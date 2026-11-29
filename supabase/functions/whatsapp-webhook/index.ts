@@ -13,6 +13,7 @@ import { baixarEArmazenarMidiaRecebida } from "../_shared/midia.ts";
 import { tratarComandoAdmin } from "../_shared/comandoAdmin.ts";
 import { TEXTO_CONFIRMACAO_NAO_CONTATAR } from "../_shared/preferencia-contato.ts";
 import { esquecerCacheNumeros, numeroEscolaPorId, type NumeroEscola } from "../_shared/whatsapp-numeros.ts";
+import { chaveTelefone, contatoDoPortal } from "../_shared/portal.ts";
 
 // Segredos dos apps que podem assinar o webhook: o da agência e, se for outro, o do cadastro incorporado
 // (contas das escolas inscritas com override_callback_uri).
@@ -339,6 +340,21 @@ function horarioComercialAgora(): boolean {
     return hora >= 8 && hora < 18;
 }
 
+/*
+ * ATENDIMENTO DO PORTAL DO ALUNO (29/11/2026). Mensagem de um aluno do Portal (telefone em portal_contatos) entra na
+ * seção "Portal" do CRM (portal_atendimentos) e é respondida pelo robô do Portal (portal-responder), nunca pelo robô
+ * das campanhas. O disparo sai pelo pg_net (assíncrono) como o das campanhas; o cron a cada minuto é a rede de segurança.
+ */
+async function tratarMensagemDoPortal(numero: string, waMessageId: string): Promise<boolean> {
+    const chave = chaveTelefone(numero);
+    const contato = await contatoDoPortal(chave);
+    if (!contato || !chave) return false;
+    await supabaseAdmin.from("portal_atendimentos").upsert({ chave, telefone: numero }, { onConflict: "chave", ignoreDuplicates: true });
+    const { data: m } = await supabaseAdmin.from(NOME_TABELA_MENSAGENS).select("id").eq("wa_message_id", waMessageId).maybeSingle();
+    if (m) await supabaseAdmin.rpc("executar_portal_responder", { p_corpo: { chave, mensagem_id: m.id } });
+    return true;
+}
+
 async function acionarRespostaCampanha(pessoa: string, waMessageId: string) {
     if (!horarioComercialAgora()) return;
     const { data: naCampanha } = await supabaseAdmin.from("campanha_fila").select("id, campanhas_whatsapp!inner(ativa)")
@@ -616,7 +632,11 @@ Deno.serve(async (req) => {
                 // respondeu recebe resposta do robô em até 1 minuto no horário
                 // comercial. A chamada sai pelo pg_net (assíncrona), sem atrasar o 200
                 // que a Meta espera. Fora do horário, o cron a cada minuto responde.
-                if (!error && match?.pessoaIdentificador && robosPodem) {
+                // Aluno do Portal do Aluno (29/11/2026): vai para a seção Portal e o robô do Portal; o das campanhas fica de fora.
+                const doPortal = !error && robosPodem
+                    ? await tratarMensagemDoPortal(String(msg.from || ""), msg.id).catch((e) => { console.warn("Portal não acionado:", e); return false; })
+                    : false;
+                if (!error && !doPortal && match?.pessoaIdentificador && robosPodem) {
                     await acionarRespostaCampanha(match.pessoaIdentificador, msg.id).catch((e) => console.warn("Resposta da campanha não acionada:", e));
                 }
             }

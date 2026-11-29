@@ -1,0 +1,428 @@
+// Edge Function: portal-responder — robô do atendimento do Portal do Aluno pelo WhatsApp (29/11/2026).
+//
+// Responde alunos do Portal (portal_contatos) que escrevem no WhatsApp da agência, quando o robô está ligado na
+// conversa (portal_atendimentos.bot_ligado). Sempre responde a uma mensagem recebida (mensagem de sessão, dentro da
+// janela de 24 h) e envia por whatsapp-send (gravado em mensagens_whatsapp como "Robô do Portal").
+//
+//   Botão "Receber código Pix" (modelo portal_contribuicao_disponivel) ou pedido de Pix por texto: chama
+//     /api/crm/pix do Portal e manda mês/valor, o código copia e cola numa mensagem só dele e uma linha final.
+//   Botão "Falar com atendente", pedido de pessoa/reclamação, aluno não encontrado ou dúvida fora do escopo:
+//     desliga o robô na conversa, responde "Um atendente vai te responder aqui em breve" e avisa o administrador.
+//   Texto livre (e áudio já transcrito): Claude com os dados de /api/crm/aluno. Valor ou link fora dos dados do
+//     Portal bloqueia o envio e passa para atendente.
+//
+// Disparo:
+//   - whatsapp-webhook, logo que a mensagem chega ({chave, mensagem_id}); espera ~15 s para juntar mensagens.
+//   - cron a cada minuto ({}): rede de segurança (portal_conversas_aguardando).
+//   - {acao:"simular", telefone? | admin:true, texto? | botao?, pix?, aluno?, enviar_admin?}: monta a resposta sem
+//     gravar nada; com enviar_admin=true manda o resultado SÓ para o WhatsApp do administrador (teste).
+//   - {acao:"criar_modelo"}: envia à Meta o modelo portal_contribuicao_disponivel (UTILITY, pt_BR, 3 botões).
+//   - {acao:"status_modelo"}: situação do modelo na Meta.
+// Idempotência: portal_respostas_bot (chave primária = mensagem) impede responder a mesma mensagem duas vezes.
+// Deploy: npx supabase functions deploy portal-responder --no-verify-jwt   (só aceita o token interno)
+import { supabaseAdmin } from "../_shared/supabaseAdmin.ts";
+import { chamarClaude } from "../_shared/anthropic.ts";
+import { montarHistoricoWpp } from "../_shared/historico-wpp.ts";
+import { ehRespostaAutomatica } from "../_shared/resposta-automatica.ts";
+import { chamarPortal, chaveTelefone, contatoDoPortal, MODELO_PORTAL, NOME_ROBO_PORTAL } from "../_shared/portal.ts";
+import { GRAPH_VERSION, PHONE_ID_PADRAO, TOKEN_PADRAO } from "../_shared/whatsapp-numeros.ts";
+
+const ANTHROPIC_API_KEY = Deno.env.get("ANTHROPIC_API_KEY");
+const MODELO = Deno.env.get("PORTAL_MODELO_IA") ?? Deno.env.get("CAMPANHA_MODELO_IA") ?? "claude-sonnet-4-5";
+const MODELO_RESERVA = "claude-haiku-4-5-20251001";
+const NUMERO_ADMIN = Deno.env.get("WHATSAPP_NUMERO_ADMIN") ?? "";
+const PORTAL_BASE = (Deno.env.get("PORTAL_URL") || "https://portal-na-one.vercel.app").replace(/\/+$/, "");
+const ESPERA_TEXTO_SEGUNDOS = 15;
+const TEXTO_ATENDENTE = "Certo! Um atendente vai te responder aqui em breve. 🙏";
+const TEXTO_NAO_ENCONTRADO = "Olá! Não encontrei seu cadastro no Portal do Aluno por este número de WhatsApp. Vou chamar alguém da equipe para te ajudar por aqui, tudo bem? Um atendente vai te responder em breve. 🙏";
+
+function json(body: unknown, status = 200) {
+    return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function reais(v: number): string {
+    return "R$ " + Number(v).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+const semAcento = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+
+/** Botões do modelo (e textos equivalentes curtos). */
+function intencaoDireta(texto: string, tipo: string): "pix" | "atendente" | null {
+    const t = semAcento(texto);
+    if (/^(receber )?(o )?codigo (do )?pix$/.test(t) || (tipo === "botao" && /pix/.test(t))) return "pix";
+    if (/^falar com (um |o |a )?atendente$/.test(t) || (tipo === "botao" && /atendente/.test(t))) return "atendente";
+    return null;
+}
+
+/* ENVIO */
+
+type Envio = { ok: boolean; erro?: string };
+
+/** Manda pela mesma via de toda resposta do CRM (whatsapp-send), para o número que escreveu. */
+async function enviarTexto(telefone: string, texto: string): Promise<Envio> {
+    const resp = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/whatsapp-send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}` },
+        body: JSON.stringify({ telefoneWhatsapp: telefone, portal: true, tipo: "texto", texto, atendenteNome: NOME_ROBO_PORTAL, origemEnvio: "manual" }),
+    });
+    let d: any = null; try { d = await resp.json(); } catch { /* */ }
+    return { ok: resp.ok && d?.ok !== false, erro: d?.detalhe?.message || d?.erro };
+}
+
+/** Texto livre direto ao administrador (só para teste e avisos). Falha se a janela de 24 h dele estiver fechada. */
+async function enviarAoAdmin(texto: string): Promise<Envio> {
+    if (!NUMERO_ADMIN) return { ok: false, erro: "WHATSAPP_NUMERO_ADMIN não configurado" };
+    const r = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_ID_PADRAO}/messages`, {
+        method: "POST", headers: { Authorization: `Bearer ${TOKEN_PADRAO}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ messaging_product: "whatsapp", to: NUMERO_ADMIN, type: "text", text: { body: texto } }),
+    }).then((x) => x.json()).catch((e) => ({ error: { message: String(e) } }));
+    return r?.error ? { ok: false, erro: String(r.error.message || r.error.code) } : { ok: true };
+}
+
+/** Avisa o administrador: WhatsApp (lembrete-scraper) e, se configurado, CallMeBot (mesmo aviso do robô das campanhas). */
+async function avisarAdmin(texto: string): Promise<void> {
+    await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/lembrete-scraper`, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}` },
+        body: JSON.stringify({ texto }),
+    }).then((r) => r.body?.cancel()).catch(() => {});
+    const fone = Deno.env.get("CALLMEBOT_PHONE"), chave = Deno.env.get("CALLMEBOT_APIKEY");
+    if (fone && chave) {
+        await fetch(`https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(fone)}&text=${encodeURIComponent(texto)}&apikey=${encodeURIComponent(chave)}`,
+            { signal: AbortSignal.timeout(10000) }).then((r) => r.body?.cancel()).catch(() => {});
+    }
+}
+
+/* DECISÕES */
+
+type Plano = { acao: "pix" | "atendente" | "responder" | "nada"; mensagens: string[]; motivo?: string; status: string; detalhe?: unknown };
+
+/** Pix pelo Portal: mês/valor, código sozinho e uma linha final. Sem Pix, explica e (no erro) chama atendente. */
+async function planoPix(telefone: string, pixSimulado?: any): Promise<Plano> {
+    const p = pixSimulado ?? await chamarPortal("/api/crm/pix", { telefone });
+    if (p?.erro && p?.encontrado === undefined) return { acao: "atendente", mensagens: [], motivo: "Pix não gerado: " + p.erro, status: "pix_falhou", detalhe: p };
+    if (p?.encontrado === false) return { acao: "atendente", mensagens: [TEXTO_NAO_ENCONTRADO], motivo: "aluno não encontrado no Portal pelo telefone", status: "nao_encontrado" };
+    if (p?.erro) {
+        return { acao: "atendente", mensagens: [`Não consegui gerar o Pix agora: ${String(p.erro).slice(0, 200)}\nUm atendente vai te responder aqui em breve. 🙏`], motivo: "Pix não gerado: " + p.erro, status: "pix_erro", detalhe: p };
+    }
+    if (p?.emDia) {
+        return { acao: "responder", mensagens: [`Sua contribuição está em dia, não há nada para pagar agora. 😊\nQuando quiser, é só acessar o Portal do Aluno: ${PORTAL_BASE}/portal`], status: "pix_em_dia" };
+    }
+    if (!p?.pix || !Number.isFinite(Number(p?.valor))) return { acao: "atendente", mensagens: [], motivo: "Pix sem código na resposta do Portal", status: "pix_invalido", detalhe: p };
+    const pend = Number(p.pendencias) > 0 ? ` (já inclui ${reais(Number(p.pendencias))} de pendências)` : "";
+    return {
+        acao: "pix",
+        mensagens: [
+            `Aqui está o Pix da sua contribuição de ${p.mes}: ${reais(Number(p.valor))}${pend}.\nCopie o código da próxima mensagem e cole no app do seu banco, em Pix > Pix Copia e Cola.`,
+            String(p.pix),
+            `Depois do pagamento, a confirmação aparece no Portal do Aluno: ${PORTAL_BASE}/portal`,
+        ],
+        status: "pix_enviado",
+        detalhe: { mes: p.mes, valor: p.valor, pendencias: p.pendencias ?? null },
+    };
+}
+
+function promptFixo(): string {
+    return `Você é o atendimento automático do Portal do Aluno da Nova Acrópole no WhatsApp. Quem escreve é aluno (membro) de uma das escolas.
+
+ASSUNTOS QUE VOCÊ RESOLVE: o Portal do Aluno, a contribuição mensal, pagamento por Pix, como acessar o Portal e pendências. Nada além disso.
+
+COMO ESCREVER
+- Português simples e caloroso, como uma pessoa gentil da secretaria. Mensagem curta: no máximo 3 frases curtas.
+- Sem markdown (nada de ** ou #), no máximo 1 emoji, sem listas longas.
+- Não repita o nome da pessoa em toda mensagem; use o primeiro nome no máximo uma vez.
+- Se perguntarem, diga que é o assistente automático do Portal. Nunca finja ser uma pessoa.
+
+REGRAS QUE NUNCA PODEM SER QUEBRADAS
+- Valores, meses e pendências: use SOMENTE o que está em DADOS DO ALUNO, exatamente como está. Nunca calcule soma nova, desconto, multa, data de vencimento ou prazo. Se a pessoa pergunta algo que os dados não respondem, passe para atendente.
+- Nunca peça senha, CPF, dados de cartão ou código de confirmação. Nunca diga que confirmou pagamento.
+- Links: só os que aparecem em DADOS DO ALUNO (link do Portal e link de pagamento).
+- Acesso ao Portal: mande o link do Portal e diga que é só entrar por ele. NUNCA explique como fazer login (usuário, e-mail, senha, CPF, cadastro): você não sabe o método de entrada. Se a pessoa diz que não consegue entrar, use "atendente".
+- Não prometa nada em nome da escola.
+
+QUANDO USAR CADA AÇÃO (campo "acao")
+- "pix": a pessoa quer pagar agora, pede o Pix, o código, o "copia e cola" ou o QR code. Deixe "resposta" vazia: o sistema manda o Pix certo, gerado pelo Portal.
+- "atendente": pede para falar com uma pessoa; reclama ou está chateada; diz que já pagou e aparece em aberto; pede desconto, isenção, negociação, mudança de valor ou de data; trancamento ou saída; não consegue entrar no Portal (senha, cadastro); dúvida sobre aulas, eventos ou outro assunto fora do Portal; você não tem certeza da resposta. Deixe "resposta" vazia: o sistema avisa que um atendente vai responder.
+- "nenhuma": você mesmo responde, dentro das regras (situação da contribuição, meses em aberto, pendências, como acessar o Portal, como pagar pelo Portal). Saudação ou agradecimento sozinho: responda curto e gentil, sem empurrar pagamento.
+- Ao responder sobre pagamento, ofereça o código Pix por aqui ("se quiser, te mando o código Pix por aqui").
+
+SAÍDA: só um JSON, sem texto fora dele:
+{"acao": "nenhuma" | "pix" | "atendente", "resposta": "texto para o aluno (vazio se acao for pix ou atendente)", "motivo": "curto, para a equipe"}`;
+}
+
+function promptDinamico(aluno: any, conversa: string): string {
+    const pend = (aluno?.pendencias || []).map((p: any) => `  - ${p.descricao}: ${reais(Number(p.valor))}`).join("\n");
+    return `DADOS DO ALUNO (fonte: Portal do Aluno, agora)
+- Primeiro nome: ${aluno?.nome || "(não informado)"}
+- Escola: ${aluno?.filial || "(não informada)"}
+- Contribuição mensal: ${Number(aluno?.contribuicaoMensal) > 0 ? reais(Number(aluno.contribuicaoMensal)) : "(não informada)"}
+- Meses em atraso: ${(aluno?.mesesEmAtraso || []).length ? aluno.mesesEmAtraso.join(", ") : "nenhum"}
+- Próximo mês para pagar: ${aluno?.proximoMesParaPagar || "nenhum (em dia)"}
+- Pendências vencidas: ${pend ? "\n" + pend : "nenhuma"}
+- Total das pendências: ${Number(aluno?.totalPendencias) > 0 ? reais(Number(aluno.totalPendencias)) : "R$ 0,00"}
+- Link do Portal: ${aluno?.linkPortal || PORTAL_BASE + "/portal"}
+- Link de pagamento: ${aluno?.linkPagar || PORTAL_BASE + "/pagar"}
+
+CONVERSA (mais antiga primeiro; "Lead" é o aluno, "Escola" somos nós)
+${conversa}
+
+Responda à última mensagem do aluno.`;
+}
+
+/** Valores em centavos citados num texto (R$ 1.234,56 / R$ 150 / 150,00). */
+function valoresEmCentavos(texto: string): number[] {
+    const out: number[] = [];
+    for (const m of texto.matchAll(/R\$\s*([\d.]+(?:,\d{1,2})?)/gi)) {
+        const n = Number(m[1].replace(/\./g, "").replace(",", "."));
+        if (Number.isFinite(n)) out.push(Math.round(n * 100));
+    }
+    return out;
+}
+
+/** Trava: valor que não veio do Portal ou link estranho = não envia. */
+function motivoBloqueio(resposta: string, aluno: any): string | null {
+    const permitidos = new Set<number>([
+        Number(aluno?.contribuicaoMensal), Number(aluno?.totalPendencias), ...(aluno?.pendencias || []).map((p: any) => Number(p.valor)),
+    ].filter((v) => Number.isFinite(v)).map((v) => Math.round(v * 100)));
+    for (const v of valoresEmCentavos(resposta)) if (!permitidos.has(v)) return `valor não informado pelo Portal (${(v / 100).toFixed(2)})`;
+    const linksOk = [aluno?.linkPortal, aluno?.linkPagar, PORTAL_BASE].filter(Boolean).map((l: string) => l.replace(/\/+$/, ""));
+    for (const l of resposta.match(/https?:\/\/[^\s)]+/g) || []) {
+        if (!linksOk.some((ok) => l.replace(/[.,;!?]+$/, "").replace(/\/+$/, "").startsWith(ok))) return `link não permitido (${l.slice(0, 60)})`;
+    }
+    if (/senha|cpf|cart[aã]o de cr[eé]dito/i.test(resposta) && /(me (passe|envie|mande|informe)|digite|qual (é|e) (a|o) sua)/i.test(resposta)) return "pediu dado sensível";
+    return null;
+}
+
+/** Claude decide e redige. Erro do Claude = atendente (melhor uma pessoa do que silêncio). */
+async function planoClaude(telefone: string, conversa: string, alunoSimulado?: any, pixSimulado?: any): Promise<Plano> {
+    const aluno = alunoSimulado ?? await chamarPortal("/api/crm/aluno", { telefone });
+    if (aluno?.erro) return { acao: "atendente", mensagens: [], motivo: "Portal indisponível: " + aluno.erro, status: "portal_erro", detalhe: aluno };
+    if (aluno?.encontrado === false) return { acao: "atendente", mensagens: [TEXTO_NAO_ENCONTRADO], motivo: "aluno não encontrado no Portal pelo telefone", status: "nao_encontrado" };
+    const fixo = promptFixo();
+    const dinamico = promptDinamico(aluno, conversa);
+    let r = await chamarClaude({ apiKey: ANTHROPIC_API_KEY, modelo: MODELO, blocoCacheavel: fixo, blocoDinamico: dinamico, maxTokens: 400, functionName: "portal-responder" });
+    if (r.erro || !r.texto) r = await chamarClaude({ apiKey: ANTHROPIC_API_KEY, modelo: MODELO_RESERVA, blocoCacheavel: fixo, blocoDinamico: dinamico, maxTokens: 400, functionName: "portal-responder" });
+    if (r.erro || !r.texto) return { acao: "atendente", mensagens: [], motivo: "IA indisponível: " + String(r.erro || "vazia").slice(0, 120), status: "ia_erro" };
+    let d: any;
+    try {
+        const bruto = r.texto.trim();
+        d = JSON.parse(bruto.slice(bruto.indexOf("{"), bruto.lastIndexOf("}") + 1));
+    } catch {
+        return { acao: "atendente", mensagens: [], motivo: "IA devolveu formato inválido", status: "ia_json_invalido", detalhe: { bruto: r.texto.slice(0, 500) } };
+    }
+    const acao = String(d.acao || "").toLowerCase();
+    if (acao === "pix") return { ...(await planoPix(telefone, pixSimulado)), detalhe: { ia: d } };
+    if (acao === "atendente") return { acao: "atendente", mensagens: [], motivo: String(d.motivo || "a IA pediu atendente").slice(0, 300), status: "ia_atendente", detalhe: { ia: d } };
+    const resposta = String(d.resposta || "").replace(/\*\*/g, "").replace(/\s—\s/g, ", ").trim();
+    if (!resposta) return { acao: "nada", mensagens: [], status: "sem_resposta", detalhe: { ia: d } };
+    const bloqueio = motivoBloqueio(resposta, aluno);
+    if (bloqueio) return { acao: "atendente", mensagens: [], motivo: `Resposta automática bloqueada (${bloqueio})`, status: "bloqueada: " + bloqueio, detalhe: { ia: d } };
+    return { acao: "responder", mensagens: [resposta], status: "respondida", detalhe: { ia: d, aluno: { filial: aluno?.filial, mesesEmAtraso: aluno?.mesesEmAtraso } } };
+}
+
+/** Atendente: robô sai da conversa, aluno recebe o aviso (se ainda não recebeu outro texto) e o administrador é avisado. */
+async function passarParaAtendente(chave: string, telefone: string, motivo: string) {
+    await supabaseAdmin.from("portal_atendimentos").update({
+        bot_ligado: false, pediu_atendente_em: new Date().toISOString(), motivo_atendente: motivo.slice(0, 300), atualizado_em: new Date().toISOString(),
+    }).eq("chave", chave);
+    const c = await contatoDoPortal(chave);
+    await avisarAdmin(`🙋 *Portal do Aluno — atendimento*\n${c?.nome || "Aluno"}${c?.filial ? ` (${c.filial}` : ""}${c?.matricula ? `${c?.filial ? ", " : " ("}matrícula ${c.matricula})` : c?.filial ? ")" : ""}\nWhatsApp: ${telefone}\nMotivo: ${motivo}\n\nResponda pela seção Portal do WhatsApp do CRM.`);
+}
+
+/** Executa o plano: envia as mensagens (na ordem; para na primeira falha) e aplica o atendente. */
+async function executar(chave: string, telefone: string, plano: Plano): Promise<{ status: string; enviadas: number }> {
+    let enviadas = 0;
+    const mensagens = plano.acao === "atendente" && plano.mensagens.length === 0 ? [TEXTO_ATENDENTE] : plano.mensagens;
+    for (const texto of mensagens) {
+        const e = await enviarTexto(telefone, texto);
+        if (!e.ok) return { status: "falha_envio: " + String(e.erro || "").slice(0, 200), enviadas };
+        enviadas++;
+    }
+    if (plano.acao === "atendente") await passarParaAtendente(chave, telefone, plano.motivo || "pediu atendente");
+    return { status: plano.status, enviadas };
+}
+
+/* CONVERSA */
+
+async function ultimaMensagem(chave: string) {
+    const { data } = await supabaseAdmin.from("mensagens_whatsapp")
+        .select("id, direcao, tipo, corpo_texto, telefone_whatsapp, criado_em, atendente_nome")
+        .eq("chave_telefone", chave).neq("wa_status", "falhou").order("criado_em", { ascending: false }).limit(1).maybeSingle();
+    return data;
+}
+
+async function humanoAssumiu(chave: string): Promise<string | null> {
+    const { data: nossa } = await supabaseAdmin.from("mensagens_whatsapp").select("atendente_nome, criado_em")
+        .eq("chave_telefone", chave).eq("direcao", "saida").neq("wa_status", "falhou")
+        .order("criado_em", { ascending: false }).limit(1).maybeSingle();
+    if (!nossa?.atendente_nome || Date.now() - new Date(nossa.criado_em).getTime() > 48 * 3600_000) return null;
+    const { data: u } = await supabaseAdmin.from("usuarios_crm").select("nome").eq("nome", nossa.atendente_nome).eq("ativo", true).maybeSingle();
+    return u?.nome ?? null;
+}
+
+async function responder(chave: string, mensagemId: number | null, esperaSegundos: number) {
+    const { data: atend } = await supabaseAdmin.from("portal_atendimentos").select("*").eq("chave", chave).maybeSingle();
+    if (!atend) return { chave, pulado: "conversa fora da seção Portal" };
+    if (!atend.bot_ligado) return { chave, pulado: "robô desligado nesta conversa" };
+    const ultima = await ultimaMensagem(chave);
+    if (!ultima || ultima.direcao !== "entrada") return { chave, pulado: "já respondida" };
+    if (mensagemId && ultima.id !== mensagemId) return { chave, pulado: "chegou mensagem mais nova" };
+    if (new Date(ultima.criado_em).getTime() < new Date(atend.criado_em).getTime() - 60_000) return { chave, pulado: "mensagem anterior à seção Portal" };
+    if (Date.now() - new Date(ultima.criado_em).getTime() > 23 * 3600_000) return { chave, pulado: "janela de 24 h quase fechada" };
+
+    const direta = intencaoDireta(String(ultima.corpo_texto || ""), ultima.tipo);
+    // Texto digitado: espera um pouco para juntar mensagens em sequência. Botão responde na hora.
+    if (!direta) {
+        const falta = new Date(ultima.criado_em).getTime() + esperaSegundos * 1000 - Date.now();
+        if (falta > 0) {
+            await dormir(Math.min(falta, 40_000));
+            const nova = await ultimaMensagem(chave);
+            if (!nova || nova.id !== ultima.id) return { chave, pulado: "chegou mensagem mais nova durante a espera" };
+        }
+        if (ultima.tipo === "audio") {
+            await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/transcrever-audios-crm`, {
+                method: "POST", headers: { "Content-Type": "application/json", "x-funil-token": Deno.env.get("FUNIL_ANALISE_TOKEN") || "" }, body: "{}",
+            }).then((r) => r.body?.cancel()).catch(() => {});
+        }
+    }
+
+    // Reserva (chave primária): webhook e cron nunca respondem a mesma mensagem. Reserva presa há 5 min é liberada.
+    await supabaseAdmin.from("portal_respostas_bot").delete().eq("mensagem_id", ultima.id)
+        .eq("status", "processando").lt("criado_em", new Date(Date.now() - 5 * 60_000).toISOString());
+    const { error: erroReserva } = await supabaseAdmin.from("portal_respostas_bot").insert({ mensagem_id: ultima.id, chave });
+    if (erroReserva) return { chave, pulado: "já assumida" };
+    const fechar = (status: string, extra: Record<string, unknown> = {}) => supabaseAdmin.from("portal_respostas_bot")
+        .update({ status, respondido_em: new Date().toISOString(), ...extra }).eq("mensagem_id", ultima!.id);
+
+    // Uma pessoa da equipe respondeu por último (48 h): ela continua, o robô sai.
+    const humano = await humanoAssumiu(chave);
+    if (humano) {
+        await supabaseAdmin.from("portal_atendimentos").update({ bot_ligado: false, atendente_nome: humano, atualizado_em: new Date().toISOString() }).eq("chave", chave);
+        await fechar("humano_assumiu");
+        return { chave, pulado: `atendimento com ${humano}` };
+    }
+
+    const { data: hist } = await supabaseAdmin.from("mensagens_whatsapp").select("id, direcao, corpo_texto, tipo, wa_status, criado_em")
+        .eq("chave_telefone", chave).order("criado_em", { ascending: false }).limit(20);
+    const msgs = (hist || []).filter((m: any) => m.wa_status !== "falhou").reverse();
+    const h = await montarHistoricoWpp(msgs as any);
+    if (!direta && ehRespostaAutomatica(msgs as any)) { await fechar("resposta_automatica"); return { chave, pulado: "mensagem automática do contato" }; }
+    if (!direta && h.ultimaDoLeadIlegivel) {
+        if (ultima.tipo === "audio") {
+            // Sem transcrição ainda: libera a reserva; a varredura tenta de novo no próximo minuto.
+            await supabaseAdmin.from("portal_respostas_bot").delete().eq("mensagem_id", ultima.id);
+            return { chave, pulado: "áudio aguardando transcrição" };
+        }
+    }
+
+    const telefone = String(ultima.telefone_whatsapp);
+    const plano = direta === "pix" ? await planoPix(telefone)
+        : direta === "atendente" ? { acao: "atendente" as const, mensagens: [], motivo: "tocou em \"Falar com atendente\"", status: "pediu_atendente" }
+        : await planoClaude(telefone, h.texto);
+
+    // Uma pessoa pode ter respondido enquanto o robô pensava.
+    const agora = await ultimaMensagem(chave);
+    if (agora?.id !== ultima.id || agora?.direcao !== "entrada") { await fechar("ultrapassada"); return { chave, pulado: "conversa andou enquanto o robô pensava" }; }
+    const { data: aindaLigado } = await supabaseAdmin.from("portal_atendimentos").select("bot_ligado").eq("chave", chave).maybeSingle();
+    if (!aindaLigado?.bot_ligado) { await fechar("robo_desligado"); return { chave, pulado: "robô desligado enquanto pensava" }; }
+
+    const r = await executar(chave, telefone, plano);
+    await fechar(r.status, { acao: plano.acao, resposta: plano.acao === "pix" ? plano.mensagens[0] : plano.mensagens.join("\n---\n") || null, detalhe: { motivo: plano.motivo ?? null, ...(plano.detalhe as any ?? {}) } });
+    return { chave, status: r.status, acao: plano.acao, enviadas: r.enviadas };
+}
+
+/* TESTE E MODELO */
+
+async function simular(corpo: any) {
+    const telefone = corpo.admin ? NUMERO_ADMIN : String(corpo.telefone || "");
+    const chave = chaveTelefone(telefone);
+    const contato = await contatoDoPortal(chave);
+    const texto = String(corpo.botao || corpo.texto || "");
+    const tipo = corpo.botao ? "botao" : "texto";
+    const direta = intencaoDireta(texto, tipo);
+    const conversa = [...(corpo.conversa || []).map((m: any) => `${m.de === "escola" ? "Escola" : "Lead"}: ${m.texto}`), `Lead: ${texto}`].join("\n");
+    // No teste o Pix de verdade (cobrança na Cora) só é gerado com pix_real=true; sem isso usa `pix` ou um Pix fictício.
+    const pixDoTeste = corpo.pix_real === true ? undefined
+        : (corpo.pix ?? { encontrado: true, emDia: false, mes: "dezembro/2026", valor: 150, pix: "00020126580014br.gov.bcb.pix-TESTE-NAO-PAGAR", pendencias: 0 });
+    const plano: Plano = direta === "pix" ? await planoPix(telefone, pixDoTeste)
+        : direta === "atendente" ? { acao: "atendente", mensagens: [], motivo: "tocou em \"Falar com atendente\"", status: "pediu_atendente" }
+        : await planoClaude(telefone, conversa, corpo.aluno, pixDoTeste);
+    const mensagens = plano.acao === "atendente" && !plano.mensagens.length ? [TEXTO_ATENDENTE] : plano.mensagens;
+    const resultado: any = { contato_no_portal: !!contato, direta, acao: plano.acao, status: plano.status, motivo: plano.motivo ?? null, mensagens: corpo.admin ? mensagens.map((m) => m.slice(0, 400)) : mensagens };
+    if (corpo.enviar_admin) {
+        const envios = [];
+        for (const m of [`🧪 Teste do robô do Portal (${tipo}: "${texto.slice(0, 80)}") — ${mensagens.length} mensagem(ns) abaixo:`, ...mensagens]) envios.push(await enviarAoAdmin(m));
+        resultado.envio_admin = envios;
+    }
+    return resultado;
+}
+
+const DEFINICAO_MODELO = {
+    name: MODELO_PORTAL,
+    language: "pt_BR",
+    category: "UTILITY",
+    components: [
+        {
+            type: "BODY",
+            text: "Olá, {{1}}! Sua contribuição de {{2}} na Nova Acrópole {{3}} já pode ser paga pelo Portal do Aluno, por Pix. Toque em um dos botões abaixo.",
+            example: { body_text: [["Maria", "dezembro", "Jardim América"]] },
+        },
+        {
+            type: "BUTTONS",
+            buttons: [
+                // A Meta exige as respostas rápidas juntas (antes ou depois dos links): QUICK_REPLY, URL, QUICK_REPLY
+                // é recusado ("A combinação de botão de modelo de mensagem não é aceita", 29/11/2026).
+                { type: "QUICK_REPLY", text: "Receber código Pix" },
+                { type: "QUICK_REPLY", text: "Falar com atendente" },
+                { type: "URL", text: "Acessar o Portal", url: "https://portal-na-one.vercel.app/portal" },
+            ],
+        },
+    ],
+};
+
+async function criarModelo() {
+    const conta = Deno.env.get("WHATSAPP_WABA_ID");
+    if (!conta) return { ok: false, erro: "WHATSAPP_WABA_ID não configurado" };
+    const r = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${conta}/message_templates`, {
+        method: "POST", headers: { Authorization: `Bearer ${TOKEN_PADRAO}`, "Content-Type": "application/json" }, body: JSON.stringify(DEFINICAO_MODELO),
+    }).then((x) => x.json()).catch((e) => ({ error: { message: String(e) } }));
+    await supabaseAdmin.from("log_atividade").insert({
+        filial: "GLOBAL", acao: "modelo_whatsapp_criado", autor: "portal-responder", pessoa_ids: [], detalhes: { conta, nome: MODELO_PORTAL, resposta: r },
+    }).then(() => {}, () => {});
+    if (r?.error) return { ok: false, erro: String(r.error.error_user_msg || r.error.message), detalhe: r.error };
+    return { ok: true, id: r.id, status: r.status, categoria: r.category };
+}
+
+async function statusModelo() {
+    const conta = Deno.env.get("WHATSAPP_WABA_ID");
+    const r = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${conta}/message_templates?name=${MODELO_PORTAL}&fields=name,status,category,language,rejected_reason,quality_score,components`, {
+        headers: { Authorization: `Bearer ${TOKEN_PADRAO}` },
+    }).then((x) => x.json()).catch((e) => ({ error: { message: String(e) } }));
+    if (r?.error) return { ok: false, erro: String(r.error.message) };
+    return { ok: true, modelos: (r.data || []).map((t: any) => ({ nome: t.name, status: t.status, categoria: t.category, idioma: t.language, motivo: t.rejected_reason, qualidade: t.quality_score?.score })) };
+}
+
+Deno.serve(async (req) => {
+    const token = Deno.env.get("FUNIL_ANALISE_TOKEN");
+    if (!token || req.headers.get("x-funil-token") !== token) return new Response("Não autorizado", { status: 401 });
+    let corpo: any = {};
+    try { corpo = await req.json(); } catch { /* */ }
+    try {
+        if (corpo.acao === "simular") return json({ ok: true, ...(await simular(corpo)) });
+        if (corpo.acao === "criar_modelo") return json(await criarModelo());
+        if (corpo.acao === "status_modelo") return json(await statusModelo());
+        if (corpo.chave && corpo.mensagem_id) return json({ ok: true, ...(await responder(String(corpo.chave), Number(corpo.mensagem_id), ESPERA_TEXTO_SEGUNDOS)) });
+        const { data: aguardando, error } = await supabaseAdmin.rpc("portal_conversas_aguardando", { p_espera_segundos: 20, p_limite: 8 });
+        if (error) return json({ ok: false, erro: error.message }, 500);
+        const prazo = Date.now() + 110_000;
+        const feitos = [];
+        for (const a of aguardando || []) {
+            if (Date.now() > prazo) break;
+            feitos.push(await responder(a.chave, a.mensagem_id, 0));
+        }
+        return json({ ok: true, feitos });
+    } catch (e) {
+        console.error(e);
+        return json({ ok: false, erro: String((e as Error).message || e) }, 500);
+    }
+});

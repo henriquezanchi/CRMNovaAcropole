@@ -11689,3 +11689,63 @@ token/ações da tela.
 - Planejamento de mensagens soma a capacidade dos extras liberados.
 - Para entrar no rodízio: copiar modelos da agência para a conta do extra, aguardar aprovação, cadastrar forma de
   pagamento na WABA e ligar "Usar no CRM" na linha dele (Gerenciar Filiais > Barra do Garças).
+
+## Atendimento do Portal do Aluno pelo WhatsApp (29/11/2026)
+
+Pedido do usuário: alunos das escolas pagam a contribuição pelo Portal do Aluno (https://portal-na-one.vercel.app,
+Pix da Cora) e o atendimento deles pelo WhatsApp da agência ((62) 3190-0742) fica numa seção própria do CRM, "para
+não misturar com os casos das outras campanhas".
+- **API do Portal** (`_shared/portal.ts`, segredos `PORTAL_URL`/`PORTAL_CRM_TOKEN`, cabeçalho `x-portal-crm-token`):
+  `GET /api/crm/contatos`, `POST /api/crm/aluno {telefone}`, `POST /api/crm/pix {telefone}`. O Pix gera cobrança
+  real na Cora (reaproveita a pendente do mesmo mês).
+- **Chave da conversa = telefone**: DDD + 8 últimos dígitos (`chaveTelefone()` no TS, `portal_chave_telefone()` no
+  banco, igual ao Portal). `mensagens_whatsapp.chave_telefone` é coluna GERADA (não dispara os gatilhos de
+  especialistas/funil; não use UPDATE em massa nessa tabela para isso). O aluno pode não ter cadastro no CRM.
+- `migracao_portal_atendimento.sql` (JÁ RODADA): `portal_contatos` (lista do Portal, ~1.590 chaves; telefone
+  repetido em 2 alunos vira 1 linha com nomes juntos), `portal_atendimentos` (conversa na seção: `bot_ligado`,
+  `pediu_atendente_em`, `motivo_atendente`, `atendente_nome`; realtime), `portal_respostas_bot` (reserva por
+  mensagem, idempotência), view `vw_portal_conversas`, `portal_conversas_aguardando()`, rpcs `portal_definir_robo`,
+  `portal_abrir_conversa`, `portal_sincronizar_agora` (tela) e `executar_portal_responder/_sincronizar` (Vault).
+  Crons: `portal-responder` a cada minuto (só chama se houver conversa esperando) e `portal-sincronizar-contatos`
+  06:00 Brasília. `campanha_conversas_aguardando()` passou a excluir telefones de `portal_contatos`.
+- **Edge `portal-sincronizar-contatos`** (`--no-verify-jwt`, token interno): upsert da lista; só apaga quem saiu se a
+  lista nova tiver >= 50 e >= 60% da atual.
+- **`whatsapp-webhook`**: mensagem de telefone em `portal_contatos` cria a linha em `portal_atendimentos` (se não
+  existir) e aciona `portal-responder` pelo pg_net; o robô das campanhas NÃO é acionado para esse telefone. Comando
+  do admin continua vindo antes (o número do admin nunca entra no fluxo do Portal pelo webhook).
+- **Edge `portal-responder`** (`--no-verify-jwt`, token interno; modelo `PORTAL_MODELO_IA` > `CAMPANHA_MODELO_IA` >
+  claude-sonnet-4-5, reserva haiku): responde a última mensagem recebida (até 23 h, depois de a conversa entrar na
+  seção) se `bot_ligado`. Botão/texto "Receber código Pix" → `/api/crm/pix` → 3 mensagens (mês e valor; código copia e
+  cola sozinho; link do Portal). "Falar com atendente", aluno não encontrado, erro do Pix/Portal/IA, ou a IA pedir
+  atendente → robô desligado na conversa, "Um atendente vai te responder aqui em breve" e aviso ao admin
+  (`lembrete-scraper` + CallMeBot se configurado). Texto livre/áudio transcrito → Claude com `/api/crm/aluno`; valor
+  em R$ que não veio do Portal ou link estranho bloqueia o envio e passa para atendente. Prompt proíbe explicar o
+  login (o Portal usa o login unificado). Junta mensagens (espera 15 s); botão responde na hora. Se a última mensagem
+  nossa (48 h) foi de uma conta ativa de `usuarios_crm`, o robô desliga e não responde. Envia por `whatsapp-send`
+  como "Robô do Portal". Ações de teste: `{acao:"simular", admin:true|telefone, texto|botao, aluno?, pix?,
+  pix_real?, enviar_admin?}` (sem `pix_real` nunca gera Pix de verdade), `criar_modelo`, `status_modelo`.
+  Chamar por SQL: `select executar_portal_responder('{"acao":"status_modelo"}')` e ler `net._http_response`.
+- **`whatsapp-send`**: `{telefoneWhatsapp, portal:true}` envia pelo telefone para aluno de `portal_contatos` (texto,
+  anexos, reação e só o modelo `portal_contribuicao_disponivel`); fora do modelo exige mensagem recebida em 24 h pela
+  chave; grava no cadastro do CRM da última mensagem com cadastro daquele telefone. Qualquer envio de PESSOA
+  (`envioDeHumano()`: não campanha/aniversário e nome sem robô/IA/API/automático) de texto/anexo para um telefone com
+  conversa na seção desliga o robô (`bot_ligado=false`). Publicada com `--no-verify-jwt` (era assim em produção; o
+  `config.toml` dizia `true` e foi corrigido para bater; idem `whatsapp-modelos`).
+- **Modelo `portal_contribuicao_disponivel`** (UTILITY, pt_BR, id 1443691987925499, enviado em 29/11 pelo
+  `criar_modelo`, PENDING): "Olá, {{1}}! Sua contribuição de {{2}} na Nova Acrópole {{3}} já pode ser paga pelo Portal
+  do Aluno, por Pix. Toque em um dos botões abaixo." Botões: "Receber código Pix", "Falar com atendente" (resposta
+  rápida) e "Acessar o Portal" (link fixo /portal). A Meta recusa resposta rápida separada por link (ordem QR, URL, QR),
+  por isso o link ficou por último. `whatsapp-modelos` `criar` aceita `botoes` e `exemplos`. Está em
+  `TEMPLATES_WHATSAPP` com `portal:true` (variáveis `nome`, `mes_atual`, `escola`).
+- **Tela** (`js/whatsapp-portal.js` + ajustes em `js/whatsapp.js`): aba WhatsApp ganhou "Conversas | Portal"; Portal
+  só para `ehAdmin`. Lista de `vw_portal_conversas` (quem pediu atendente no topo), busca por nome/matrícula também
+  em `portal_contatos` para iniciar conversa (manda o modelo), botão "Atualizar alunos". O chat é o mesmo
+  `criarChatController` aberto com `chatWpp.abrir({portal:{chave, telefone, nome, escola}})` (id interno
+  `portal:<chave>`, histórico/realtime por `chave_telefone`, envios com `corpoDestinoWpp()`). Cabeçalho: nome,
+  matrícula, escola (código do Mercúrio → `filiais.mercurio_unidade`), seletor "Robô ligado/desligado", aviso
+  "Pediu atendente". Conversas que estão na seção saem da lista geral e dos "Não identificados".
+- Testado: migração, sincronização (1.637 recebidos/1.588 chaves), criação do modelo, simulações do robô (Pix por
+  botão com Pix fictício, atendente, situação, acesso, agradecimento, reclamação "já paguei", não encontrado), 1 envio
+  real só ao número do admin, tela carregada localmente (lista, busca, chat em modo Portal com só o modelo do Portal).
+  NÃO testado: mensagem real de aluno passando pelo webhook, Pix real (`/api/crm/pix`), clique na tela publicada com
+  login, modelo aprovado (ainda PENDING).

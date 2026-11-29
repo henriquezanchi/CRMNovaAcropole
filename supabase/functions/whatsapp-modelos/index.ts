@@ -176,9 +176,23 @@ Deno.serve(async (req) => {
         const components: any[] = [{ type: "BODY", text: texto }];
         // Variáveis {{1}}, {{2}}... precisam de exemplo para a Meta analisar.
         const variaveis = [...new Set(texto.match(/\{\{\d+\}\}/g) || [])].length;
-        if (variaveis) components[0].example = { body_text: [Array.from({ length: variaveis }, (_, i) => `exemplo ${i + 1}`)] };
+        // `exemplos` (opcional, 29/11/2026): valores de exemplo reais ajudam a Meta a aprovar na categoria certa.
+        const exemplos = Array.isArray(corpo.exemplos) ? corpo.exemplos.map((x: unknown) => String(x ?? "").trim()) : [];
+        if (variaveis) components[0].example = { body_text: [Array.from({ length: variaveis }, (_, i) => exemplos[i] || `exemplo ${i + 1}`)] };
         if (rodape) components.push({ type: "FOOTER", text: rodape.slice(0, 60) });
         else if (categoria === "MARKETING") components.push({ type: "FOOTER", text: "Para não receber mais, responda SAIR" });
+        // `botoes` (opcional, 29/11/2026): [{tipo:"resposta", texto}] ou [{tipo:"url", texto, url}] — vira o componente
+        // BUTTONS (resposta rápida / link fixo). Ex.: modelo portal_contribuicao_disponivel (ver portal-responder).
+        if (Array.isArray(corpo.botoes) && corpo.botoes.length) {
+            const botoes = corpo.botoes.slice(0, 10).map((b: any) => {
+                const textoBotao = String(b?.texto || "").trim().slice(0, 25);
+                if (!textoBotao) return null;
+                if (b?.tipo === "url") return /^https:\/\/\S+$/.test(String(b.url || "")) ? { type: "URL", text: textoBotao, url: String(b.url) } : null;
+                return { type: "QUICK_REPLY", text: textoBotao };
+            });
+            if (botoes.some((b: unknown) => !b)) return json({ ok: false, erro: "Botão inválido: cada botão precisa de texto (até 25 letras) e, se for link, um endereço https." }, 400);
+            components.push({ type: "BUTTONS", buttons: botoes });
+        }
         const modelo = { name: nome, language: idioma, category: categoria, components };
         const r = await fetch(`${GRAPH}/${conta}/message_templates`, {
             method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(modelo),

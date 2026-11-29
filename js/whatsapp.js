@@ -124,6 +124,21 @@ const TEMPLATES_WHATSAPP = [
             { chave: null, papel: 'evento_data', label: 'data (ex: 01/10)' },
         ],
     },
+    // Atendimento do Portal do Aluno (29/11/2026). UTILITY, enviado à Meta pelo portal-responder (acao
+    // "criar_modelo"); só funciona depois de aprovado. Botões: "Receber código Pix" e "Falar com atendente"
+    // (respondidos pelo robô do Portal) e "Acessar o Portal" (link fixo). `portal: true` = é o único modelo
+    // oferecido na seção Portal (conversa pelo telefone do aluno).
+    {
+        nome: 'portal_contribuicao_disponivel',
+        label: 'Portal do Aluno: contribuição disponível (botões Pix/atendente)',
+        portal: true,
+        corpoAprovado: 'Olá, {{1}}! Sua contribuição de {{2}} na Nova Acrópole {{3}} já pode ser paga pelo Portal do Aluno, por Pix. Toque em um dos botões abaixo.',
+        variaveis: [
+            { chave: 'nome', label: 'primeiro nome do aluno' },
+            { chave: 'mes_atual', label: 'mês (ex: dezembro)' },
+            { chave: 'escola', label: 'escola (ex: Jardim América)' },
+        ],
+    },
 ];
 
 // Devolve "do Jardim América"/"de Barra do Garças" pra uma filial
@@ -162,7 +177,40 @@ function montarPreviewTemplate(tpl, params) {
     return preview;
 }
 
+// Conversa da seção Portal: o "leadId" do chat é "portal:<chave do telefone>" (ver js/whatsapp-portal.js).
+function ehConversaPortalWpp(id) {
+    return String(id || '').startsWith('portal:');
+}
+
+// Corpo do whatsapp-send para o destino do chat: cadastro do CRM (pessoaIdentificador) ou aluno do Portal (telefone).
+const wppPortalInfo = new Map(); // chave -> { telefone, nome, escola }
+function corpoDestinoWpp(id) {
+    if (!ehConversaPortalWpp(id)) return { pessoaIdentificador: id };
+    const chave = String(id).slice(7);
+    return { telefoneWhatsapp: wppPortalInfo.get(chave)?.telefone || chave, portal: true };
+}
+
+function nomeDoMesAtualWpp() {
+    return new Date().toLocaleDateString('pt-BR', { month: 'long', timeZone: 'America/Sao_Paulo' });
+}
+
 function preencherValorAutomatico(chave, leadId) {
+    if (ehConversaPortalWpp(leadId)) {
+        const info = wppPortalInfo.get(String(leadId).slice(7)) || {};
+        if (chave === 'nome') {
+            const primeiro = String(info.nome || '').trim().split(/\s+/)[0] || '';
+            return primeiro ? primeiro.charAt(0).toUpperCase() + primeiro.slice(1).toLowerCase() : '';
+        }
+        if (chave === 'mes_atual') return nomeDoMesAtualWpp();
+        if (chave === 'escola') return info.escola || '';
+        if (chave === 'atendente') return obterNomeAtendente() || '';
+        return '';
+    }
+    if (chave === 'mes_atual') return nomeDoMesAtualWpp();
+    if (chave === 'escola') {
+        const lead = leadsAtuais.find(l => String(l.pessoaIdentificador) === String(leadId));
+        return String(lead?.filial || filialAtual || '').replace(/^Goiânia - /, '');
+    }
     if (chave === 'nome') {
         const lead = leadsAtuais.find(l => String(l.pessoaIdentificador) === String(leadId));
         return lead ? nomeParaChamar(lead) : '';
@@ -209,6 +257,8 @@ function janelaAberta(mensagens) {
 
 async function consultarEstadoContatoManualWpp(pessoaIdentificador) {
     if (!pessoaIdentificador) return { ok: false, erro: true, bloqueado: true };
+    // Aluno do Portal (pode não ter cadastro no CRM): o servidor confere o pedido de não contato no envio de modelo.
+    if (ehConversaPortalWpp(pessoaIdentificador)) return { ok: true, erro: false, bloqueado: false };
     try {
         const { data, error } = await window.supabaseClient.from(NOME_TABELA)
             .select('tags, acompanhamento')
@@ -1079,7 +1129,7 @@ async function enviarReacaoWpp(leadId, mensagemAlvoId, emoji) {
     if (!leadId || !mensagemAlvoId) return;
     if (!(await permitirEnvioManualWpp(leadId))) return;
     const { data, error } = await window.supabaseClient.functions.invoke('whatsapp-send', {
-        body: { pessoaIdentificador: leadId, tipo: 'reacao', mensagemAlvoId, emoji, atendenteNome: obterNomeAtendente() }
+        body: { ...corpoDestinoWpp(leadId), tipo: 'reacao', mensagemAlvoId, emoji, atendenteNome: obterNomeAtendente() }
     });
     if (error || !data || data.ok === false) {
         avisar('Não foi possível reagir: ' + mensagemErroWpp(data || { erro: error?.message }));
@@ -1100,8 +1150,12 @@ async function carregarHistoricoMensagens(pessoaIdentificador, antesDe) {
     if (!pessoaIdentificador) return [];
     let query = window.supabaseClient
         .from('mensagens_whatsapp')
-        .select('*')
-        .eq('pessoaIdentificador', pessoaIdentificador)
+        .select('*');
+    // Seção Portal: a conversa é o telefone do aluno (com ou sem cadastro no CRM), pela chave DDD + 8 dígitos.
+    query = ehConversaPortalWpp(pessoaIdentificador)
+        ? query.eq('chave_telefone', String(pessoaIdentificador).slice(7))
+        : query.eq('pessoaIdentificador', pessoaIdentificador);
+    query = query
         .order('criado_em', { ascending: false })
         .limit(TAMANHO_PAGINA_HISTORICO_WPP);
     if (antesDe) query = query.lt('criado_em', antesDe);
@@ -1551,7 +1605,9 @@ function criarChatController({ messagesId, inputAreaId }) {
         if (TEMPLATES_WHATSAPP.length === 0) {
             return `<div class="wpp-template-hint" style="padding:10px 14px;"><i class="fa-solid fa-lock"></i> Conversa fora da janela de 24h e nenhum modelo de mensagem configurado ainda em TEMPLATES_WHATSAPP (js/whatsapp.js).</div>`;
         }
-        const opcoes = TEMPLATES_WHATSAPP.map((t, i) => `<option value="${i}">${escapeHTML(t.label)}</option>`).join('');
+        const opcoes = TEMPLATES_WHATSAPP.map((t, i) => ({ t, i }))
+            .filter(({ t }) => !ehConversaPortalWpp(leadId) || t.portal)
+            .map(({ t, i }) => `<option value="${i}">${escapeHTML(t.label)}</option>`).join('');
         return `
             <div class="wpp-template-picker">
                 <div class="wpp-template-hint"><i class="fa-solid fa-lock"></i> Fora da janela de 24h — escolha um modelo aprovado pra iniciar/retomar a conversa.</div>
@@ -1592,7 +1648,7 @@ function criarChatController({ messagesId, inputAreaId }) {
             botao.disabled = true;
             const { data, error } = await window.supabaseClient.functions.invoke('whatsapp-send', {
                 body: {
-                    pessoaIdentificador: leadId, tipo: 'template', templateNome: tpl.nome, templateIdioma: tpl.idioma || 'pt_BR', templateParams: params, templatePreview: preview, atendenteNome: obterNomeAtendente(),
+                    ...corpoDestinoWpp(leadId), tipo: 'template', templateNome: tpl.nome, templateIdioma: tpl.idioma || 'pt_BR', templateParams: params, templatePreview: preview, atendenteNome: obterNomeAtendente(),
                     ...(contexto ? { contextoMessageId: contexto.waId, contextoPreview: contexto.preview, contextoRemetente: contexto.remetente } : {}),
                 }
             });
@@ -1858,7 +1914,7 @@ function criarChatController({ messagesId, inputAreaId }) {
         let data, error;
         try { ({ data, error } = await window.supabaseClient.functions.invoke('whatsapp-send', {
             body: {
-                pessoaIdentificador: destinoEnvio, tipo: 'texto', texto, atendenteNome: obterNomeAtendente(),
+                ...corpoDestinoWpp(destinoEnvio), tipo: 'texto', texto, atendenteNome: obterNomeAtendente(),
                 ...(contexto ? { contextoMessageId: contexto.waId, contextoPreview: contexto.preview, contextoRemetente: contexto.remetente } : {}),
             }
         })); } catch (falha) { error = falha; }
@@ -1920,7 +1976,7 @@ function criarChatController({ messagesId, inputAreaId }) {
 
         try {
             const nomeSeguro = anexo.file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-            const caminho = `${destino}/${Date.now()}-${nomeSeguro}`;
+            const caminho = `${String(destino).replace(/[^a-zA-Z0-9_-]/g, '_')}/${Date.now()}-${nomeSeguro}`;
             const { error: erroUpload } = await window.supabaseClient.storage
                 .from('whatsapp-midia')
                 .upload(caminho, anexo.file, { contentType: anexo.file.type || 'application/octet-stream' });
@@ -1933,10 +1989,10 @@ function criarChatController({ messagesId, inputAreaId }) {
             // Áudio: a Graph API não aceita legenda em mensagem de áudio, então
             // o que foi digitado na caixa é ignorado (igual ao WhatsApp real).
             const body = anexo.tipo === 'imagem'
-                ? { pessoaIdentificador: destino, tipo: 'imagem', imagemUrl: url, caption: legenda || undefined, atendenteNome: obterNomeAtendente(), ...contextoBody }
+                ? { ...corpoDestinoWpp(destino), tipo: 'imagem', imagemUrl: url, caption: legenda || undefined, atendenteNome: obterNomeAtendente(), ...contextoBody }
                 : anexo.tipo === 'audio'
-                ? { pessoaIdentificador: destino, tipo: 'audio', audioUrl: url, atendenteNome: obterNomeAtendente(), ...contextoBody }
-                : { pessoaIdentificador: destino, tipo: 'documento', documentoUrl: url, nomeArquivo: anexo.file.name, caption: legenda || undefined, atendenteNome: obterNomeAtendente(), ...contextoBody };
+                ? { ...corpoDestinoWpp(destino), tipo: 'audio', audioUrl: url, atendenteNome: obterNomeAtendente(), ...contextoBody }
+                : { ...corpoDestinoWpp(destino), tipo: 'documento', documentoUrl: url, nomeArquivo: anexo.file.name, caption: legenda || undefined, atendenteNome: obterNomeAtendente(), ...contextoBody };
 
             const { data, error } = await window.supabaseClient.functions.invoke('whatsapp-send', { body });
             if (error) { devolverAnexo('Erro ao enviar anexo: ' + error.message); return; }
@@ -1988,6 +2044,13 @@ function criarChatController({ messagesId, inputAreaId }) {
     }
 
     async function abrir(pessoaIdentificador, templateNomeForcado) {
+        // Seção Portal (29/11/2026): abrir({ portal: { chave, telefone, nome, escola } }) abre a conversa pelo
+        // telefone do aluno; internamente o id vira "portal:<chave>".
+        if (pessoaIdentificador && typeof pessoaIdentificador === 'object' && pessoaIdentificador.portal) {
+            const p = pessoaIdentificador.portal;
+            wppPortalInfo.set(String(p.chave), { telefone: p.telefone, nome: p.nome, escola: p.escola });
+            pessoaIdentificador = 'portal:' + p.chave;
+        }
         guardarRascunho();
         const versao = ++versaoAbertura;
         if (canal) { window.supabaseClient.removeChannel(canal); canal = null; }
@@ -2025,9 +2088,12 @@ function criarChatController({ messagesId, inputAreaId }) {
         // gaveta, já que os 2 usam este mesmo abrir(). Fire-and-forget.
         marcarUltimaMensagemComoLidaWpp(leadId, mensagens);
 
+        const filtroRealtime = ehConversaPortalWpp(leadId)
+            ? `chave_telefone=eq.${String(leadId).slice(7)}`
+            : `pessoaIdentificador=eq.${leadId}`;
         canal = window.supabaseClient
-            .channel(`wpp-chat-${messagesId}-${leadId}`)
-            .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'mensagens_whatsapp', filter: `pessoaIdentificador=eq.${leadId}` }, (payload) => {
+            .channel(`wpp-chat-${messagesId}-${String(leadId).replace(/[^a-zA-Z0-9_-]/g, '_')}`)
+            .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'mensagens_whatsapp', filter: filtroRealtime }, (payload) => {
                 const caixa = el(messagesId);
                 const lendoHistorico = caixa && caixa.scrollHeight - caixa.scrollTop - caixa.clientHeight > 100;
                 if (!mensagens.some(m => m.id === payload.new.id)) mensagens.push(payload.new);
@@ -2035,7 +2101,7 @@ function criarChatController({ messagesId, inputAreaId }) {
                 renderizarMensagens(lendoHistorico);
                 renderizarAreaInput();
             })
-            .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'mensagens_whatsapp', filter: `pessoaIdentificador=eq.${leadId}` }, (payload) => {
+            .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'mensagens_whatsapp', filter: filtroRealtime }, (payload) => {
                 const idx = mensagens.findIndex(m => m.id === payload.new.id);
                 const anterior = idx >= 0 ? mensagens[idx] : null;
                 if (idx >= 0) mensagens[idx] = payload.new;
@@ -5769,6 +5835,10 @@ async function renderizarContatosWpp(filtro = '') {
     const lista = document.getElementById('wppContactList');
     if (!lista) return;
     iniciarEscutaGlobalWpp();
+    if (typeof atualizarSecoesWpp === 'function') atualizarSecoesWpp();
+    if (typeof wppSecaoAtual !== 'undefined' && wppSecaoAtual === 'portal' && typeof renderizarConversasPortal === 'function') {
+        return renderizarConversasPortal(filtro, versao);
+    }
     popularFiltroFilialWpp();
 
     const selectFilial = document.getElementById('wppFiltroFilialSelect');
@@ -5803,9 +5873,16 @@ async function renderizarContatosWpp(filtro = '') {
         (extras || []).forEach(l => mapaLeads.set(String(l.pessoaIdentificador), l));
     }
 
+    // Atendimento do Portal do Aluno (29/11/2026): conversa que entrou na seção Portal sai desta lista.
+    const exclusaoPortal = typeof carregarExclusaoPortalWpp === 'function'
+        ? await carregarExclusaoPortalWpp().catch(() => ({ pessoas: new Set(), chaves: new Set() }))
+        : { pessoas: new Set(), chaves: new Set() };
+    if (versao !== versaoListaWpp) return;
+
     let contatosExistentes = conversasValidas
         .map(c => ({ conversa: c, lead: mapaLeads.get(String(c.pessoaIdentificador)) }))
         .filter(c => c.lead)
+        .filter(c => !exclusaoPortal.pessoas.has(String(c.lead.pessoaIdentificador)))
         .filter(c => !termo || (c.lead.pessoaNome || '').toLowerCase().includes(termo));
 
     // Pin/arquivar (pedido do usuário, 2026-09-30) — arquivada some da
@@ -5935,7 +6012,7 @@ async function renderizarContatosWpp(filtro = '') {
     if (!termo) {
         const { data: naoIdentificados } = await window.supabaseClient
             .from('mensagens_whatsapp')
-            .select('telefone_whatsapp, corpo_texto, criado_em')
+            .select('telefone_whatsapp, corpo_texto, criado_em, chave_telefone')
             .is('pessoaIdentificador', null)
             // Exclui conversas da Importação em Lote sem lead vinculado
             // (nome_bruto_importado preenchido) — essas têm tela própria
@@ -5946,6 +6023,7 @@ async function renderizarContatosWpp(filtro = '') {
             .limit(50);
         const vistos = new Set();
         (naoIdentificados || []).forEach(m => {
+            if (exclusaoPortal.chaves.has(m.chave_telefone)) return;
             if (!vistos.has(m.telefone_whatsapp)) { vistos.add(m.telefone_whatsapp); naoIdentUnicos.push(m); }
         });
     }

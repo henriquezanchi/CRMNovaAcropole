@@ -1,7 +1,8 @@
 project_id = "eovgljcowblwoxmobeno"
 
+# Em produção está publicada sem verificação de JWT (a chave publicável nova não é JWT); manter igual ao publicado.
 [functions.whatsapp-send]
-verify_jwt = true
+verify_jwt = false
 
 [functions.whatsapp-webhook]
 verify_jwt = false
@@ -56,4 +57,15 @@ verify_jwt = false
 verify_jwt = false
 
 [functions.cora-cobranca]
+verify_jwt = false
+
+# Atendimento do Portal do Aluno (29/11/2026): só aceitam o token interno (x-funil-token), conferido na função.
+[functions.portal-responder]
+verify_jwt = false
+
+[functions.portal-sincronizar-contatos]
+verify_jwt = false
+
+# Admin + senha conferidos dentro da função (publicada sem verificação de JWT).
+[functions.whatsapp-modelos]
 verify_jwt = false

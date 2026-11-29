@@ -1680,3 +1680,18 @@ select:hover { border-color: #b9c7c2; }
 .pm-subtotal td { font-weight:600; color:#475569; background:#fbfcfd; }
 .pm-total td { font-weight:700; background:#eef6f4; border-top:2px solid #cfe1dc; }
 .pm-folga td { font-size:12px; color:#64748b; }
+
+/* Seção "Portal" do WhatsApp (29/11/2026): alunos do Portal do Aluno, separados das campanhas. */
+.wpp-secoes { display:flex; gap:6px; padding:0 14px 8px; }
+.wpp-secoes button { flex:1; padding:6px 10px; font:inherit; font-size:12px; border:1px solid var(--border-color); border-radius:16px; background:#fff; color:#54656f; cursor:pointer; }
+.wpp-secoes button.ativo { background:#d9fdd3; border-color:#25d366; color:#0b5e3a; font-weight:600; }
+.wpp-secoes button:focus-visible { outline:2px solid var(--na-green); outline-offset:2px; }
+.secao-portal #wppOpcoes, .secao-portal .wpp-titulo button, .secao-portal .wpp-sidebar-header > .btn-toggle { display:none; }
+#tab-whatsapp .wpp-portal-avatar { background:#ccfbf1; color:#0f766e; }
+.wpp-portal-topo { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 14px; font-size:11px; color:#667781; border-bottom:1px solid #f1f5f9; }
+.wpp-portal-topo .btn-toggle { font-size:11px; padding:4px 8px; white-space:nowrap; }
+.wpp-portal-chip { font-size:10px; padding:0 6px; border-radius:8px; background:#f1f5f9; color:#475569; font-weight:600; }
+.wpp-portal-chip.ligado { background:#ccfbf1; color:#0f766e; }
+.wpp-portal-badge-atendente { font-size:10px; padding:1px 7px; border-radius:8px; background:#fee2e2; color:#991b1b; font-weight:700; }
+.wpp-portal-robo { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:600; padding:5px 10px; border-radius:16px; border:1px solid var(--border-color); background:#fff; cursor:pointer; white-space:nowrap; }
+.wpp-portal-robo input { width:16px; height:16px; accent-color:#0f766e; cursor:pointer; }

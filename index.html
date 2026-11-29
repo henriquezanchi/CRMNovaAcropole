@@ -385,6 +385,10 @@
             <div class="wpp-layout">
                 <div class="wpp-sidebar">
                     <div class="wpp-titulo"><strong>Conversas</strong><button type="button" class="btn-toggle" onclick="document.getElementById('wppOpcoes').open = !document.getElementById('wppOpcoes').open" aria-label="Opções das conversas">Filtros e opções</button></div>
+                    <div class="wpp-secoes" id="wppSecoes" role="group" aria-label="Seção das conversas">
+                        <button type="button" data-secao="conversas" class="ativo" aria-pressed="true" onclick="trocarSecaoWpp('conversas')"><i class="fa-solid fa-comments"></i> Conversas</button>
+                        <button type="button" data-secao="portal" id="wppSecaoPortalBtn" aria-pressed="false" hidden onclick="trocarSecaoWpp('portal')" title="Alunos do Portal do Aluno: contribuição, Pix e acesso ao Portal (robô do Portal + atendimento). Só administrador."><i class="fa-solid fa-graduation-cap"></i> Portal</button>
+                    </div>
                     <div class="wpp-sidebar-header" style="display:flex; gap:6px;">
                         <div style="position:relative; flex:1;">
                             <input type="text" id="wppSearch" placeholder="Buscar uma conversa" oninput="filtrarContatosWpp(this.value); atualizarBotaoLimparBuscaWpp();" style="width:100%; box-sizing:border-box; padding-right:26px;">
@@ -1841,6 +1845,7 @@
     <script src="js/auditoria-base.js"></script>
     <!-- 3c. Módulo de integração real com WhatsApp (Meta Cloud API) -->
     <script src="js/whatsapp.js"></script>
+    <script src="js/whatsapp-portal.js"></script>
     <script src="js/whatsapp-oficial.js"></script>
     <script src="js/whatsapp-modelos.js"></script>
     <!-- 3c2. Importar Conversa de WhatsApp (feita fora do CRM, enquanto a API

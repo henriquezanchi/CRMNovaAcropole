@@ -1,0 +1,58 @@
+// Portal do Aluno (https://portal-na-one.vercel.app) — integração com o atendimento pelo WhatsApp (29/11/2026).
+//
+// O Portal expõe /api/crm/contatos, /api/crm/aluno e /api/crm/pix, autenticadas pelo cabeçalho x-portal-crm-token
+// (segredos PORTAL_URL e PORTAL_CRM_TOKEN, iguais nos dois sistemas). A conversa é identificada pela chave do
+// telefone (DDD + 8 últimos dígitos), a mesma regra de chaveTelefone() do Portal e de portal_chave_telefone() no banco.
+import { supabaseAdmin } from "./supabaseAdmin.ts";
+
+export const NOME_ROBO_PORTAL = "Robô do Portal";
+export const MODELO_PORTAL = "portal_contribuicao_disponivel";
+
+/** DDD + 8 últimos dígitos: casa número com e sem o 9º dígito e com ou sem o 55. */
+export function chaveTelefone(t: string | null | undefined): string | null {
+    let d = String(t ?? "").replace(/\D/g, "");
+    if ((d.length === 12 || d.length === 13) && d.startsWith("55")) d = d.slice(2);
+    if (d.length !== 10 && d.length !== 11) return null;
+    return d.slice(0, 2) + d.slice(-8);
+}
+
+/** Contato do Portal pela chave (null = não é aluno do Portal). */
+export async function contatoDoPortal(chave: string | null): Promise<{ chave: string; nome: string | null; matricula: string | null; filial: string | null; telefone: string | null } | null> {
+    if (!chave) return null;
+    const { data } = await supabaseAdmin.from("portal_contatos").select("chave, nome, matricula, filial, telefone").eq("chave", chave).maybeSingle();
+    return data ?? null;
+}
+
+/** Chama uma rota /api/crm/* do Portal. Erro de rede ou HTTP vira { erro }. */
+export async function chamarPortal(caminho: string, corpo?: unknown): Promise<any> {
+    const base = (Deno.env.get("PORTAL_URL") || "https://portal-na-one.vercel.app").replace(/\/+$/, "");
+    const token = Deno.env.get("PORTAL_CRM_TOKEN") || "";
+    if (!token) return { erro: "PORTAL_CRM_TOKEN não configurado" };
+    try {
+        const r = await fetch(`${base}${caminho}`, {
+            method: corpo === undefined ? "GET" : "POST",
+            headers: { "x-portal-crm-token": token, "Content-Type": "application/json" },
+            body: corpo === undefined ? undefined : JSON.stringify(corpo),
+            signal: AbortSignal.timeout(45_000),
+        });
+        const texto = await r.text();
+        let d: any = null;
+        try { d = JSON.parse(texto); } catch { d = null; }
+        if (!r.ok) return { erro: `Portal respondeu ${r.status}${d?.erro ? `: ${d.erro}` : ""}` };
+        return d ?? { erro: "Resposta do Portal não é JSON" };
+    } catch (e) {
+        return { erro: "Portal fora do ar: " + String((e as Error).message || e) };
+    }
+}
+
+/**
+ * Quem mandou foi uma PESSOA da equipe (não um robô nem um disparo)? Usado para desligar o robô do Portal quando
+ * alguém assume a conversa. Robôs gravam nomes como "Robô do Portal", "Assistente da campanha (IA)",
+ * "Confirmação automática", "API", "WhatsApp da escola".
+ */
+export function envioDeHumano(atendenteNome: string | null | undefined, origemEnvio?: string | null): boolean {
+    if (origemEnvio === "campanha" || origemEnvio === "aniversario") return false;
+    const nome = String(atendenteNome || "").trim();
+    if (!nome) return false;
+    return !/rob[oô]|\(ia\)|\bia\b|autom[aá]tic|^api$|assistente|\bbot\b|whatsapp da escola|scraper/i.test(nome);
+}

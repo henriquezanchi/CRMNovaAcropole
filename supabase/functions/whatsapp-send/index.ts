@@ -12,6 +12,7 @@ import { motivoBloqueioContato, motivoIntegridadeContato, temTagNaoContatar, TEX
 import { motivoRascunhoAgente } from "../_shared/rascunho-agente.mjs";
 import { aplicarReacao } from "../_shared/reacoes.ts";
 import { bloqueioDoNumero, GRAPH_VERSION, numeroParaNovaMensagem, numeroValidoParaCampanha, tokenDoNumero } from "../_shared/whatsapp-numeros.ts";
+import { chaveTelefone, envioDeHumano, MODELO_PORTAL } from "../_shared/portal.ts";
 
 function json(body: unknown, status = 200) {
     return new Response(JSON.stringify(body), {
@@ -89,6 +90,10 @@ Deno.serve(async (req) => {
         // de campanha; qualquer outro envio segue a regra de sempre.
         phoneNumberIdEnvio?: string;
         rascunhoAgente?: {tipo:"geral"|"convite";id:number};
+        // Conversa da seção "Portal" (alunos do Portal do Aluno, 29/11/2026): enviada pelo TELEFONE (o aluno pode não
+        // ter cadastro no CRM). Vale para texto, anexos, reação e o modelo do Portal; o número precisa estar em
+        // portal_contatos. A mensagem é gravada no cadastro do CRM da última mensagem desse telefone, se houver.
+        portal?: boolean;
     };
     try {
         corpoReq = await req.json();
@@ -97,8 +102,10 @@ Deno.serve(async (req) => {
     }
 
     const { pessoaIdentificador, telefoneWhatsapp, tipo, texto, templateNome, templateIdioma, templateParams, templatePreview, imagemUrl, documentoUrl, audioUrl, nomeArquivo, caption, atendenteNome, mensagemAlvoId, emoji, contextoMessageId, contextoPreview, contextoRemetente, origemEnvio, phoneNumberIdEnvio } = corpoReq;
+    const envioPortal = !pessoaIdentificador && corpoReq.portal === true;
     if ((!pessoaIdentificador && !telefoneWhatsapp) || !tipo) return json({ ok: false, erro: "parametros_faltando" }, 400);
-    if (!pessoaIdentificador && tipo !== "texto") return json({ ok: false, erro: "tipo_exige_lead" }, 400);
+    if (!pessoaIdentificador && tipo !== "texto" && !envioPortal) return json({ ok: false, erro: "tipo_exige_lead" }, 400);
+    if (envioPortal && tipo === "template" && templateNome !== MODELO_PORTAL) return json({ ok: false, erro: "modelo_nao_permitido", detalhe: { message: "Na seção Portal só o modelo do Portal pode ser enviado." } }, 400);
     if (tipo === "texto" && !texto?.trim()) return json({ ok: false, erro: "texto_vazio" }, 400);
     if (tipo === "template" && !templateNome) return json({ ok: false, erro: "template_nome_faltando" }, 400);
     if (tipo === "imagem" && !imagemUrl?.trim()) return json({ ok: false, erro: "imagem_url_faltando" }, 400);
@@ -114,6 +121,9 @@ Deno.serve(async (req) => {
     // direto, sem filial nenhuma resolvida (cai no número padrão).
     let numeroE164: string | null = null;
     let filial: string | null = null;
+    // Cadastro do CRM onde a mensagem do Portal é gravada (só registro; as travas de lead não se aplicam ao Portal,
+    // exceto o pedido de não contato no envio de modelo).
+    let pessoaRegistro: string | null = null;
     if (pessoaIdentificador) {
         const { data: lead, error: erroLead } = await supabaseAdmin
             .from(NOME_TABELA_LEADS)
@@ -143,6 +153,30 @@ Deno.serve(async (req) => {
         numeroE164 = montarNumeroE164(lead.pessoaTelefoneDDD, lead.pessoaTelefoneNumero);
         if (!numeroE164) return json({ ok: false, erro: "lead_sem_telefone" }, 422);
         filial = lead.filial;
+    } else if (envioPortal) {
+        const chave = chaveTelefone(telefoneWhatsapp);
+        const { data: contato } = chave ? await supabaseAdmin.from("portal_contatos").select("chave").eq("chave", chave).maybeSingle() : { data: null };
+        if (!contato) return json({ ok: false, erro: "nao_e_aluno_do_portal", detalhe: { message: "Este número não está na lista de alunos do Portal." } }, 403);
+        let digitos = (telefoneWhatsapp || "").replace(/\D/g, "");
+        if (digitos.length === 10 || digitos.length === 11) digitos = montarNumeroE164(digitos.slice(0, 2), digitos.slice(2)) || "";
+        numeroE164 = digitos || null;
+        if (!numeroE164) return json({ ok: false, erro: "telefone_invalido" }, 422);
+        const { data: ultimaComCadastro } = await supabaseAdmin.from(NOME_TABELA_MENSAGENS).select('"pessoaIdentificador", filial')
+            .eq("chave_telefone", chave).not("pessoaIdentificador", "is", null).order("criado_em", { ascending: false }).limit(1).maybeSingle();
+        pessoaRegistro = ultimaComCadastro?.pessoaIdentificador ?? null;
+        filial = ultimaComCadastro?.filial ?? null;
+        if (tipo === "template") {
+            if (pessoaRegistro) {
+                const { data: lead } = await supabaseAdmin.from(NOME_TABELA_LEADS).select("tags").eq("pessoaIdentificador", pessoaRegistro).maybeSingle();
+                if (lead && temTagNaoContatar(lead.tags)) return json({ ok: false, erro: "preferencia_contato", detalhe: { message: "Pedido de não contato registrado." } }, 409);
+            }
+        } else if (tipo !== "reacao") {
+            // Fora do modelo, só responde quem escreveu nas últimas 24 h (janela da Meta).
+            const desde = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+            const { count: recebidas } = await supabaseAdmin.from(NOME_TABELA_MENSAGENS).select("id", { count: "exact", head: true })
+                .eq("chave_telefone", chave).eq("direcao", "entrada").gte("criado_em", desde);
+            if (!recebidas) return json({ ok: false, erro: "janela_fechada", detalhe: { message: "Só é possível responder quem escreveu nas últimas 24h." } }, 200);
+        }
     } else {
         numeroE164 = (telefoneWhatsapp || "").replace(/\D/g, "") || null;
         if (!numeroE164) return json({ ok: false, erro: "telefone_invalido" }, 422);
@@ -170,7 +204,8 @@ Deno.serve(async (req) => {
         let consulta = supabaseAdmin.from(NOME_TABELA_MENSAGENS).select("phone_number_id_meta")
             .eq("direcao", "entrada").not("phone_number_id_meta", "is", null)
             .order("criado_em", { ascending: false }).limit(1);
-        consulta = pessoaIdentificador ? consulta.eq("pessoaIdentificador", pessoaIdentificador) : consulta.eq("telefone_whatsapp", numeroE164);
+        consulta = pessoaIdentificador ? consulta.eq("pessoaIdentificador", pessoaIdentificador)
+            : envioPortal ? consulta.eq("chave_telefone", chaveTelefone(numeroE164)) : consulta.eq("telefone_whatsapp", numeroE164);
         const { data: ultima } = await consulta;
         phoneNumberId = ultima?.[0]?.phone_number_id_meta || null;
     }
@@ -318,7 +353,7 @@ Deno.serve(async (req) => {
         // atualiza a mensagem alvo (e, se a Meta recusou, nem isso).
         if (tipo !== "reacao") {
             await supabaseAdmin.from(NOME_TABELA_MENSAGENS).insert({
-                pessoaIdentificador: pessoaIdentificador ?? null,
+                pessoaIdentificador: pessoaIdentificador ?? pessoaRegistro ?? null,
                 telefone_whatsapp: numeroE164,
                 filial,
                 direcao: "saida",
@@ -335,6 +370,18 @@ Deno.serve(async (req) => {
         return json({ ok: false, erro: foraDaJanela ? "janela_fechada" : "erro_meta", detalhe: respJson?.error }, 200);
     }
 
+    // Alguém da equipe respondeu um aluno do Portal (pela seção Portal ou pela conversa do cadastro): o robô do
+    // Portal sai da conversa. Só atualiza conversa que já está na seção (não cria; ver portal-responder).
+    if (["texto", "imagem", "documento", "audio"].includes(tipo) && envioDeHumano(atendenteNome, origemEnvio)) {
+        const chaveDestino = chaveTelefone(numeroE164);
+        if (chaveDestino) {
+            await supabaseAdmin.from("portal_atendimentos")
+                .update({ bot_ligado: false, atendente_nome: atendenteNome, atualizado_em: new Date().toISOString() })
+                .eq("chave", chaveDestino).eq("bot_ligado", true)
+                .then(() => {}, () => {});
+        }
+    }
+
     if (tipo === "reacao") {
         const resultado = await aplicarReacao(supabaseAdmin, NOME_TABELA_MENSAGENS, mensagemAlvoId, "atendente", emoji);
         if (!resultado.ok) return json({ ok: false, erro: resultado.erro }, 200);
@@ -343,7 +390,7 @@ Deno.serve(async (req) => {
 
     const waMessageId = respJson.messages?.[0]?.id;
     await supabaseAdmin.from(NOME_TABELA_MENSAGENS).insert({
-        pessoaIdentificador: pessoaIdentificador ?? null,
+        pessoaIdentificador: pessoaIdentificador ?? pessoaRegistro ?? null,
         telefone_whatsapp: numeroE164,
         filial,
         direcao: "saida",
