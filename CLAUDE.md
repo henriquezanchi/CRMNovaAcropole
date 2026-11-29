@@ -11817,3 +11817,24 @@ depois das campanhas de relacionamento), `campanha_parametros.teto_diario = 250`
 - Treino: `{"acao":"simular","campanha":"aniversario-relacionamento","relacao":"ex-aluno","tentativas":N,
   "conversa":[...]}`; 10 cenários testados em 29/11 (agradecimento, dinheiro, depressão, "lembra de
   mim?", "você sabe por que parei?", quer voltar, ativo, interessado).
+
+## Pausa de 1h e aniversário com motivo de saída (29/11/2026, revisão do usuário)
+
+- **Pausa automática volta sozinha** (`migracao_robo_pausa_1h.sql`, JÁ RODADA): `crm_robo_fora_motivo(pid)` é a
+  regra única (campanha-responder, varredura `campanha_conversas_aguardando`, reengajar-janela-fechando, botão do
+  CRM). Equipe escreveu / pedido de atendente / robô passou para humano: o robô fica fora enquanto a última mensagem
+  da conversa (qualquer lado) tiver menos de 1 h; depois responde o que ficou pendente e limpa `robo_pausado_em`.
+  Pausa pelo botão (`robo_pausa_manual = true`) e "achou que falava com Henrique" só saem com "Religar".
+  Botão: "Robô em espera (volta após 1 h sem mensagens)" x "Robô pausado · Religar".
+- **Aniversário:** o robô recebe motivo de saída, etiquetas, anotações e memória. `classificarMotivoSaida()`:
+  tranquilo (mudança de cidade, estudos, trabalho/horário) pode ser comentado com leveza ("aqui consta que você se
+  mudou, para onde foi mesmo?"); delicado (dinheiro, saúde, família, conflito, desinteresse, ou desconhecido) e as
+  anotações só servem para não tocar no assunto. Trava `citaAssuntoDelicado()`: termo delicado na resposta que a
+  pessoa não usou (início de palavra) bloqueia o envio. Ela conta algo delicado: "Ah, entendi, sinto muito." (nunca
+  "eu não sabia"). "Você sabe por que parei?": "Desculpe a falta de cortesia, mas não estou recordando agora."
+  Depois das 3 mensagens (ex-aluno) o robô continua convidando para atividades e avisa o admin uma vez
+  (`log_atividade.acao='aniversario_conversa_continua'`). Assunto delicado / quer voltar: só aviso + lembrete, o
+  robô continua.
+- **Avisos ao admin:** CallMeBot primeiro (grátis); mensagem pelo número do CRM só se ele não estiver configurado
+  ou falhar. Os segredos `CALLMEBOT_PHONE`/`CALLMEBOT_APIKEY` existem no Portal NA (`portal-na/.env`) e ainda
+  precisam ser copiados para o Supabase do CRM.
