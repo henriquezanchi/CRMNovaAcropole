@@ -11790,3 +11790,30 @@ depois das campanhas de relacionamento), `campanha_parametros.teto_diario = 250`
 - Para os 3 números novos: entram no rodízio de sempre (copiar modelos aprovados, pagamento, "Usar no
   CRM"); o extra só soma capacidade com todos os modelos das contínuas aprovados (incluindo
   `contato_inicial` e `pergunta_presenca_evento`).
+
+## Aniversário como relacionamento + teto 240 (29/11/2026)
+
+- Teto das campanhas: 240/dia (`campanha_parametros.teto_diario`, `MARGEM_LIMITE = 10` em
+  `campanha-whatsapp`; a rampa nunca passa de limite da Meta − 10). Sobram 10 para modelos manuais.
+- `migracao_aniversario_relacionamento.sql` (JÁ RODADA): campanha `aniversario-relacionamento`
+  (`config.aniversario`, cota 0, todas as escolas ativas); cron `parabens-aniversario-diario`
+  religado às 08:10 Brasília (antes do planejamento das 08:25). `parabenizar-aniversariantes` agora
+  manda em nome de "Henrique" e grava cada envio na fila dessa campanha: conta no teto do dia (as
+  contínuas planejam com o que sobra) e a resposta vai para o `campanha-responder`.
+  `campanha_candidatos` ignora a fila de aniversário ao bloquear telefones de outras campanhas.
+- `campanha-responder` em modo aniversário (`promptAniversario()`/`promptDinamicoAniversario()`):
+  relação vem só das etiquetas (`relacaoAniversario()`: aluno ativo / ex-aluno / interessado). O robô
+  NÃO recebe motivo de saída, etiquetas, anotações nem memória (motivos são percepções da equipe e não
+  podem chegar à pessoa). Ex-aluno: até 3 mensagens nossas (agradece e pergunta como está; acolhe e
+  pergunta se mantém contato com a filosofia; portas abertas/convite leve). Ativo: 1; interessado: 2.
+  Passou do limite e a pessoa continua: passa para atendente.
+- Passa para atendente (pausa o robô + etiqueta + lembrete + aviso): `reconheceu_pessoa` (acha que
+  fala com Henrique pessoalmente; resposta "Desculpe, não havia reconhecido, pois a plataforma que
+  estou usando não mostra a foto!"), `assunto_sensivel` (ela contou dinheiro, saúde, luto etc.:
+  acolhe, "eu não sabia", sem perguntas), `quer_voltar`.
+- Avisos de "passar para atendente" agora também vão ao WhatsApp do admin pelo `lembrete-scraper`
+  (o CallMeBot nunca foi configurado: `CALLMEBOT_*` não existem nos segredos). Só entrega com a janela
+  de 24 h do admin aberta com o número do CRM.
+- Treino: `{"acao":"simular","campanha":"aniversario-relacionamento","relacao":"ex-aluno","tentativas":N,
+  "conversa":[...]}`; 10 cenários testados em 29/11 (agradecimento, dinheiro, depressão, "lembra de
+  mim?", "você sabe por que parei?", quer voltar, ativo, interessado).

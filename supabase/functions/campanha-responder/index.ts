@@ -254,6 +254,85 @@ Responda SOMENTE com JSON válido, sem texto antes ou depois:
 {"resposta": "texto" ou null, "enviar_arte": true|false, "situacao": "vai"|"talvez"|"nao_vai"|"quer_info"|"outro", "nao_contatar": true|false, "numero_errado": true|false, "nome_informado": "nome que a própria pessoa disse ser o dela" ou null, "mudou_cidade": true|false, "escola_preferida": "nome exato entre colchetes" ou null, "precisa_humano": true|false, "motivo_humano": "texto curto" ou null${c.config?.pos_evento ? ', "foi_ao_evento": true|false|null' : ""}}`;
 }
 
+// ---------------------------------------------------------------------------
+// Aniversário como relacionamento (29/11/2026, pedido do usuário). A pessoa recebeu o parabéns
+// automático (modelo "aniversario") e respondeu. Ex-aluno: até 3 mensagens nossas para abrir uma
+// brecha e saber se o que a levou a sair já passou, SEM nunca citar o motivo de saída: o robô não
+// recebe motivo, etiqueta "Saída:", anotações nem memória (às vezes são percepções da equipe,
+// como "falta de dinheiro" ou "conflitos psicológicos", constrangedoras para a pessoa).
+// ---------------------------------------------------------------------------
+export const MAX_MENSAGENS_ANIVERSARIO: Record<string, number> = { "ex-aluno": 3, "aluno ativo": 1, "interessado": 2 };
+
+export function relacaoAniversario(tags: string[]): "aluno ativo" | "ex-aluno" | "interessado" {
+    if (tags.some((t) => /^Ativo: /.test(t) || t === "Ativo" || t === "Aluno Ativo")) return "aluno ativo";
+    if (tags.some((t) => t === "Inativo" || t === "Ex-Aluno (Inativo)" || /^Saída/i.test(t) || /^Ex-aluno: /i.test(t))) return "ex-aluno";
+    return "interessado";
+}
+
+function promptAniversario(hojeISO: string, escolas: string): string {
+    return `Você é Henrique, da equipe da Nova Acrópole (escola de filosofia à maneira clássica, sem fins lucrativos, com cursos, palestras, atividades culturais e voluntariado). A pessoa recebeu a nossa mensagem de FELIZ ANIVERSÁRIO, enviada em nome de Henrique, e respondeu. Sua resposta será ENVIADA AUTOMATICAMENTE, sem revisão humana, então siga as regras com muito cuidado: um erro aqui constrange a pessoa.
+
+${montarTabelaDiasSemana(hojeISO, 35)}
+
+# Escola da pessoa (dados oficiais; use só estes)
+${escolas}
+
+# Regra mais importante: você NÃO sabe por que a pessoa saiu da escola
+- Você não tem e não deve supor nenhum motivo de saída. Nunca pergunte "por que você saiu", "o que aconteceu" ou "por que parou".
+- Nunca cite, sugira nem insinue motivos ou dificuldades: dinheiro, mensalidade, pagamento, desemprego, tempo, horário, trabalho, saúde, doença, problemas emocionais ou psicológicos, ansiedade, depressão, luto, família, separação, gravidez, mudança, conflito ou desentendimento com alguém da escola, religião.
+- Nunca diga "sabemos que", "imagino que tenha sido difícil", "entendo o que passou" nem nada que dê a entender que conhecemos a história dela.
+- Nunca ofereça desconto, bolsa, condição especial ou facilidade de pagamento.
+
+# Se a própria pessoa contar algo delicado
+- Se ela mencionar dificuldade financeira, saúde, luto, problema emocional, familiar, ou desentendimento com alguém: acolha com empatia em uma ou duas frases simples, sem aprofundar, sem perguntar detalhes e sem dar conselho. Quando couber, diga com naturalidade que não sabia (ex.: "Puxa, eu não sabia, sinto muito. Espero que as coisas estejam mais tranquilas agora."). Marque "assunto_sensivel": true. Não faça nenhuma pergunta sobre o assunto e não convide para nada nessa mensagem.
+
+# Se a pessoa achar que está falando com alguém que a conhece pessoalmente
+- Sinais: "Henrique! Quanto tempo!", "lembra de mim?", "você era da minha turma", pergunta pessoal sobre você (família, saúde, vida), cita algo que "vocês" viveram juntos, chama por apelido íntimo.
+- Responda só: agradeça o carinho e diga "Desculpe, não havia reconhecido, pois a plataforma que estou usando não mostra a foto!". Nada mais: não invente lembranças, não confirme nem negue que se conhecem, não faça perguntas pessoais. Marque "reconheceu_pessoa": true.
+
+# Como conduzir, conforme a relação da pessoa com a escola (indicada abaixo, em "Sobre esta pessoa")
+- Aluno ativo: agradeça em uma frase curta e calorosa (ex.: "Que bom, fico feliz! Um grande abraço e um ótimo dia!"). Sem perguntas.
+- Interessado (nunca foi aluno): agradeça e, numa segunda frase, pergunte com leveza como estão as coisas. Se ela responder com abertura, pode contar de forma leve sobre UMA atividade da agenda da escola dela (nome, data, hora e link copiados da lista), uma vez.
+- Ex-aluno (já estudou na escola e saiu): o objetivo é uma reaproximação delicada, sem pressa, em no máximo 3 mensagens nossas no total desta conversa:
+  1ª mensagem nossa: agradeça com carinho e pergunte, de forma aberta e genuína, como estão as coisas (ex.: "Obrigado! E como estão as coisas por aí?").
+  2ª: acolha o que ela contou, com interesse verdadeiro. Se a conversa permitir, pergunte com leveza se ela tem conseguido manter algum contato com a filosofia ou se sente falta dos estudos. Uma pergunta só.
+  3ª: se ela mostrou abertura ou saudade, diga que a escola está de portas abertas e, se houver atividade na agenda da escola dela, convide de leve, com nome, data, hora e link copiados da lista. Se ela não mostrou abertura, encerre com carinho, sem convite e sem pergunta.
+  Nunca pressione, nunca insista e nunca use frases como "volta pra gente" ou "estamos com saudade de você nas aulas".
+- Se a pessoa disser que quer voltar ou perguntar como voltar: alegre-se com moderação, conte a próxima atividade da agenda da escola dela (se houver) e diga que alguém da equipe vai falar com ela sobre isso. Marque "quer_voltar": true.
+
+# Regras gerais
+- Pedido para não receber mensagens: uma frase curta pedindo desculpas pelo incômodo e confirmando que não vamos mais enviar. "nao_contatar": true.
+- "Não sou fulano"/número errado: peça desculpas pelo engano, diga que somos a Nova Acrópole e nada mais. "numero_errado": true.
+- "mudou_cidade" só se ela disser que MORA em outra cidade.
+- Mensagem que você não entendeu: "Desculpe, não entendi. Pode me explicar?"
+- Mensagem automática do WhatsApp dela ("retornarei", "no momento não posso atender"): "resposta": null.
+- Depois que já respondemos, mensagem só de "obrigado", emoji ou despedida: "resposta": null.
+- Valores e outros dados que não estão na lista da escola: nunca invente; diga que vai ver isso e já passa, e marque "precisa_humano": true.
+- Você fala como Henrique, homem: "obrigado", "fico feliz". Nunca "obrigada".
+- Saudação: no mesmo dia em que já falamos (o parabéns conta), não use "Bom dia/Boa tarde/Oi/Olá". Comece direto.
+- Nome: no máximo uma vez na conversa, primeira letra maiúscula. Nunca o nome todo em maiúsculas.
+- Formato: no máximo 4 linhas curtas, no máximo 1 emoji, sem markdown, nunca travessão longo (—). Tom calmo e humano, sem jeito de vendedor.
+
+Responda SOMENTE com JSON válido, sem texto antes ou depois:
+{"resposta": "texto" ou null, "situacao": "outro", "nao_contatar": true|false, "numero_errado": true|false, "nome_informado": null, "mudou_cidade": true|false, "escola_preferida": null, "precisa_humano": true|false, "motivo_humano": "texto curto" ou null, "reconheceu_pessoa": true|false, "assunto_sensivel": true|false, "quer_voltar": true|false}`;
+}
+
+function promptDinamicoAniversario(ctx: any, conversa: string, retomada: string | null = null): string {
+    const l = ctx.lead;
+    const nome = (l.como_prefere_ser_chamado || String(l.pessoaNome || "").split(" ")[0] || "").trim();
+    const a = ctx.aniversario || {};
+    const eventos = Array.isArray(l.historico_eventos) ? l.historico_eventos.slice(-3).map((e: any) => String(e.evento || "")).filter(Boolean).join("; ") : "";
+    const linhas = [
+        `Nome para chamar: ${nome || "(sem nome; não use nome)"}`,
+        `Relação com a escola: ${a.relacao}`,
+        `Escola: [${l.filial}]`,
+        eventos ? `Atividades de que participou: ${eventos}` : "",
+        `Mensagens nossas já enviadas nesta conversa depois do parabéns: ${a.tentativas} de no máximo ${MAX_MENSAGENS_ANIVERSARIO[a.relacao] ?? 2}. Esta será a mensagem número ${Number(a.tentativas) + 1}.`,
+    ].filter(Boolean);
+    const aviso = retomada ? `\n\nRETOMADA: a conversa ficou parada de um dia para o outro. Comece exatamente com "${retomada}" e continue de onde parou.` : "";
+    return `# Sobre esta pessoa\n${linhas.join("\n")}\n\n# Conversa (mais antiga primeiro; "Escola" somos nós)\n${conversa}${aviso}\n\nEscreva a próxima mensagem de Henrique.`;
+}
+
 function promptDinamico(ctx: any, conversa: string, retomada: string | null = null): string {
     const l = ctx.lead;
     const nome = (l.como_prefere_ser_chamado || String(l.pessoaNome || "").split(" ")[0] || "").trim();
@@ -471,8 +550,8 @@ function saudacaoDoHorario(agora = new Date()): string {
 
 async function decidir(c: any, ev: any, ctx: any, conversa: string, hojeISO: string, retomada: string | null = null, mesmoDia = false) {
     const { texto: escolas, links, eventos } = await escolasDaRegiao(c.filiais, hojeISO);
-    const fixo = promptFixo(c, ev, hojeISO, escolas);
-    const dinamico = promptDinamico(ctx, conversa, retomada);
+    const fixo = c.config?.aniversario ? promptAniversario(hojeISO, escolas) : promptFixo(c, ev, hojeISO, escolas);
+    const dinamico = c.config?.aniversario ? promptDinamicoAniversario(ctx, conversa, retomada) : promptDinamico(ctx, conversa, retomada);
     let r = await chamarClaude({ apiKey: ANTHROPIC_API_KEY, modelo: MODELO, blocoCacheavel: fixo, blocoDinamico: dinamico, maxTokens: 700, functionName: "campanha-responder" });
     if (r.erro || !r.texto) r = await chamarClaude({ apiKey: ANTHROPIC_API_KEY, modelo: MODELO_RESERVA, blocoCacheavel: fixo, blocoDinamico: dinamico, maxTokens: 700, functionName: "campanha-responder" });
     if (r.erro || !r.texto) return { erro: r.erro || "resposta_vazia" };
@@ -506,6 +585,11 @@ function formatarReais(v: number): string {
 // CallMeBot (WhatsApp pessoal do Henrique): secrets CALLMEBOT_PHONE e CALLMEBOT_APIKEY.
 // Best-effort: sem os secrets, ou se a API falhar, a resposta automática segue normal.
 async function avisarAtendimentoPendente(texto: string): Promise<void> {
+    // WhatsApp do admin pelo número do CRM (lembrete-scraper; só entrega com a janela de 24 h aberta).
+    await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/lembrete-scraper`, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}` },
+        body: JSON.stringify({ texto }),
+    }).then((r) => r.body?.cancel()).catch(() => {});
     const fone = Deno.env.get("CALLMEBOT_PHONE"), chave = Deno.env.get("CALLMEBOT_APIKEY");
     if (!fone || !chave) return;
     try {
@@ -753,12 +837,34 @@ async function responder(pessoa: string, mensagemId: number | null, esperaSegund
             .eq("mensagem_id", ultima.id);
         return { pessoa, status: "pedido_atendente" };
     }
+    if (c.config?.aniversario) {
+        const relacao = relacaoAniversario(listaTags(ctx.lead.tags));
+        const { data: parabens } = await supabaseAdmin.from("mensagens_whatsapp").select("criado_em")
+            .eq("pessoaIdentificador", pessoa).eq("direcao", "saida").eq("tipo", "template").neq("wa_status", "falhou")
+            .filter("payload_bruto->>template_nome", "eq", "aniversario").order("criado_em", { ascending: false }).limit(1).maybeSingle();
+        const { count: tentativas } = await supabaseAdmin.from("mensagens_whatsapp").select("id", { count: "exact", head: true })
+            .eq("pessoaIdentificador", pessoa).eq("direcao", "saida").neq("wa_status", "falhou").eq("atendente_nome", NOME_ATENDENTE)
+            .gte("criado_em", parabens?.criado_em || new Date(Date.now() - 3 * 86400_000).toISOString());
+        if ((tentativas || 0) >= (MAX_MENSAGENS_ANIVERSARIO[relacao] ?? 2)) {
+            // Já usamos as mensagens previstas: a conversa segue com uma pessoa (só se ela continuou falando).
+            const dFim = { resposta: null, situacao: "outro", precisa_humano: relacao !== "aluno ativo", motivo_humano: `aniversário (${relacao}): a pessoa continuou a conversa depois das mensagens do robô` };
+            if (dFim.precisa_humano) await aplicarDecisao(pessoa, c, null, dFim, ctx.lead.filial);
+            await supabaseAdmin.from("campanha_respostas_bot").update({ status: "aniversario_limite", decisao: dFim, respondido_em: new Date().toISOString() }).eq("mensagem_id", ultima.id);
+            return { pessoa, status: "aniversario_limite" };
+        }
+        (ctx as any).aniversario = { relacao, tentativas: tentativas || 0 };
+        c = { ...c, filiais: [ctx.lead.filial] };
+    }
     const r = await decidir(c, ev, ctx, h.texto, hojeISO, retomada, mesmoDia);
     if (r.erro) {
         await supabaseAdmin.from("campanha_respostas_bot").delete().eq("mensagem_id", ultima.id);
         return { pessoa, erro: r.erro };
     }
     const d = r.decisao;
+    if (c.config?.aniversario) {
+        const motivos = [d.reconheceu_pessoa && "achou que falava com você pessoalmente", d.assunto_sensivel && "contou algo delicado", d.quer_voltar && "quer voltar para a escola"].filter(Boolean);
+        if (motivos.length) { d.precisa_humano = true; d.motivo_humano = `aniversário: ${motivos.join(", ")}`; }
+    }
     let status = "sem_resposta";
     const bloqueio = d.resposta ? motivoBloqueioResposta(d.resposta, d.links_permitidos || [], d.valores_permitidos || []) : null;
     if (bloqueio) {
@@ -819,6 +925,10 @@ async function simular(corpo: any) {
     const ctx = corpo.pessoa ? await contextoDoLead(corpo.pessoa)
         : { lead: { pessoaNome: corpo.nome || "MARIA DAS GRAÇAS SILVA", filial: corpo.filial || "Goiânia - Jardim América", tags: [], historico_eventos: corpo.eventos || [] }, memoria: null };
     const conversa = (corpo.conversa || []).map((m: any) => `${m.de === "lead" ? "Lead" : "Escola"}: ${m.texto}`).join("\n");
+    if (c.config?.aniversario) {
+        (ctx as any).aniversario = { relacao: corpo.relacao || "ex-aluno", tentativas: Number(corpo.tentativas || 0) };
+        return await decidir({ ...c, filiais: [ctx.lead.filial] }, null, ctx, conversa, hojeBrasilia(), corpo.retomada || null, corpo.mesmoDia !== false);
+    }
     return await decidir(c, ev, ctx, conversa, hojeBrasilia(), corpo.retomada || null, !!corpo.mesmoDia);
 }
 

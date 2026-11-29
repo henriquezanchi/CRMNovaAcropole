@@ -20,7 +20,7 @@ import { decifrarToken } from "../_shared/whatsapp-numeros.ts";
 const GRAPH_VERSION = Deno.env.get("WHATSAPP_GRAPH_API_VERSION") ?? "v21.0";
 const FUSO = "America/Sao_Paulo";
 // Folga para modelos fora das campanhas (aniversário, convites manuais, lembretes) no mesmo limite da Meta.
-const MARGEM_LIMITE = 0; // 29/11/2026: o usuário quer as 250 conversas do limite da Meta nas campanhas
+const MARGEM_LIMITE = 10; // 29/11/2026: 240 das 250 conversas do limite da Meta vão para campanhas (pedido do usuário)
 
 function json(body: unknown, status = 200) {
     return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });

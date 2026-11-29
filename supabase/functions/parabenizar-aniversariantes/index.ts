@@ -16,7 +16,9 @@ function json(body: unknown, status = 200) {
     return new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 }
 
-const ATENDENTE = "a equipe";
+// Em nome de Henrique, como as campanhas (29/11/2026): a resposta do aniversariante é tratada pelo
+// robô da campanha "aniversario-relacionamento" (campanha-responder).
+const ATENDENTE = "Henrique";
 const PAUSA_MS = 1500;
 // Mesmo texto aprovado na Meta (TEMPLATES_WHATSAPP, js/whatsapp.js) — só
 // pra mostrar no histórico do CRM o que a pessoa recebeu.
@@ -83,6 +85,7 @@ Deno.serve(async (req) => {
     }
 
     const url = `${Deno.env.get("SUPABASE_URL")}/functions/v1/whatsapp-send`;
+    const { data: campanhaAniv } = await supabaseAdmin.from("campanhas_whatsapp").select("id").eq("slug", "aniversario-relacionamento").eq("ativa", true).maybeSingle();
     let enviados = 0;
     const falhas: string[] = [];
     for (let i = 0; i < alvos.length; i++) {
@@ -99,7 +102,19 @@ Deno.serve(async (req) => {
                 }),
             });
             const d = await r.json().catch(() => ({}));
-            if (d.ok) enviados++;
+            if (d.ok) {
+                enviados++;
+                // Fila da campanha de aniversário: a resposta da pessoa vai para o robô com as regras de
+                // aniversário, e o envio conta no teto do dia das campanhas (240).
+                if (campanhaAniv?.id) {
+                    await supabaseAdmin.from("campanha_fila").upsert({
+                        campanha_id: campanhaAniv.id, pessoaIdentificador: String(l.pessoaIdentificador), filial: l.filial,
+                        telefone_chave: chaveTelefone(l.pessoaTelefoneDDD, l.pessoaTelefoneNumero).replace(":", ""), tipo: "convite",
+                        status: "enviado", agendado_para: new Date().toISOString(), enviado_em: new Date().toISOString(),
+                        wa_message_id: d.wa_message_id ?? null, motivo: null, evento_id: null,
+                    }, { onConflict: "campanha_id,pessoaIdentificador,tipo" }).then(() => {}, (e: any) => console.warn("fila aniversário:", e));
+                }
+            }
             else falhas.push(`${l.pessoaNome}: ${d.detalhe?.message || d.erro || r.status}`);
         } catch (e) { falhas.push(`${l.pessoaNome}: ${(e as Error).message}`); }
         if (i < alvos.length - 1) await new Promise((res) => setTimeout(res, PAUSA_MS));
