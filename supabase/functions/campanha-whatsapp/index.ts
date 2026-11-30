@@ -794,6 +794,21 @@ async function enviar() {
             resultados.push({ id: it.id, status, ...extra });
         };
         if (!c?.ativa) { await finalizar("cancelado", { motivo: "campanha pausada" }); continue; }
+        // Horário de envio vale também para convite adiado (freio de qualidade, pagamento, falta de cota): caso real
+        // 29-30/11, convites adiados de hora em hora saíram entre 21h40 e 4h. Fora da janela, volta para o próximo início.
+        {
+            const hoje = hojeBrasilia();
+            const agora = Date.now();
+            const ini = instanteBrasilia(hoje, c.janela_inicio || "08:30").getTime();
+            const fim = instanteBrasilia(hoje, c.janela_fim || "20:00").getTime();
+            if (agora < ini || agora >= fim) {
+                const base = agora < ini ? ini : instanteBrasilia(somarDias(hoje, 1), c.janela_inicio || "08:30").getTime();
+                const espalhar = (Number(it.id) % 90) * 60_000; // não sai tudo às 8h30 de uma vez
+                await supabaseAdmin.from("campanha_fila").update({ status: "pendente", agendado_para: new Date(base + espalhar).toISOString() }).eq("id", it.id);
+                resultados.push({ id: it.id, status: "adiado_fora_do_horario" });
+                continue;
+            }
+        }
         // Convite de campanha que já encerrou nunca sai (27/11/2026): sem isto, convites que ficaram na fila durante o
         // bloqueio de pagamento sairiam depois da abertura da turma, convidando para uma aula que já aconteceu.
         if (c.fim_convites && hojeBrasilia() > c.fim_convites) { await finalizar("cancelado", { motivo: "campanha já encerrou os convites" }); continue; }

@@ -11844,3 +11844,11 @@ depois das campanhas de relacionamento), `campanha_parametros.teto_diario = 250`
   com o Henrique → "Oii, como estão as coisas? Que bom falar com você!" (fixo no código), robô pausado até religar
   e aviso. Sem atividade na agenda: diz que não há, indica o Instagram da escola (`filiais.instagram`, agora na
   lista de escolas de todas as campanhas) e nunca promete verificar depois.
+
+## Convite adiado respeita o horário de envio (30/11/2026)
+
+Caso real 29-30/11: convites adiados (freio de qualidade +1 h, pagamento, falta de cota +15 min) voltavam para a
+fila sem olhar `janela_inicio/janela_fim` e saíram entre 21h40 e 4h. `enviar()` (`campanha-whatsapp`) agora confere a
+janela da campanha antes de qualquer envio; fora dela, o item volta a `pendente` para o próximo início (espalhado em
+até 90 min pelo id). Nas últimas 24 h houve 35 retenções 131049 ("healthy ecosystem"), 16 números sem WhatsApp
+(131026) e 2 erros 130472 (número em experimento da Meta).
