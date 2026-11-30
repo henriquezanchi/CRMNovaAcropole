@@ -5,6 +5,23 @@ leads da escola Nova Acrópole, multi-filial. Este arquivo existe pra qualquer
 sessão do Claude Code neste projeto já começar com o contexto certo, sem
 precisar reexplicar tudo de novo.
 
+## Regra de deploys (economizar builds)
+
+Cada push para a branch de produção (main) gera um build pago na Vercel. Regras para TODAS as sessões e agentes:
+1. Commits locais à vontade; **push no máximo 1 vez por hora**, agrupando tudo que estiver pronto
+   (`git pull --rebase --autostash` antes). Exceção única: correção de erro em produção que esteja impedindo os
+   usuários de usar o sistema.
+2. **Subagentes nunca fazem push**: só commit local; quem faz o push da hora é a sessão principal.
+3. Mudança só em documentação, scripts, materiais ou `.md` não gera build: `ignoreCommand` no `vercel.json` pula o
+   build quando o commit só mexe em `*.md`, `docs/`, `supabase/` (Edge Functions são publicadas à parte, com
+   `npx supabase functions deploy`), `scraper/`, `tools/`, `tests/`, `migracao_*.sql`, `*.pdf` e `.github/`.
+   Mesmo assim, vai no push da hora.
+4. Antes do push, rodar `node --check` nos `.js` tocados e `node tools/lint/verificar-globais.mjs` (e `deno check` nas
+   Edge Functions): push que quebra o build custa dois deploys.
+5. Mudança que pode ser feita por variável de ambiente, segredo do Supabase ou registro no banco **não gera
+   deploy**: prefira isso a mudar código quando for só ligar/desligar algo.
+6. Testar localmente antes de publicar; não usar o deploy como teste.
+
 ## Stack
 
 - **Frontend:** HTML5, CSS3, JavaScript puro (Vanilla JS). Sem frameworks.
