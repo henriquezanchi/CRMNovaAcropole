@@ -126,9 +126,9 @@ async function descreverEvento(eventoId: number) {
     return ev;
 }
 
-async function escolasDaRegiao(filiais: string[], hojeISO: string): Promise<{ texto: string; links: string[]; eventos: { nome: string; link: string }[] }> {
+async function escolasDaRegiao(filiais: string[], hojeISO: string): Promise<{ texto: string; comTurma: string[]; links: string[]; eventos: { nome: string; link: string }[] }> {
     const { data: fs } = await supabaseAdmin.from("filiais")
-        .select("nome, nome_com_preposicao, endereco, link_maps_ulisses, valor_mensalidade, instagram").in("nome", filiais);
+        .select("nome, nome_com_preposicao, endereco, link_maps_ulisses, valor_mensalidade, instagram, horario_aulas, mercurio_unidade").in("nome", filiais);
     const ate = new Date(`${hojeISO}T12:00:00Z`); ate.setUTCDate(ate.getUTCDate() + 45);
     const { data: evs } = await supabaseAdmin.from("eventos")
         .select("filial, nome, tipo, data, hora, link_inscricao")
@@ -140,8 +140,16 @@ async function escolasDaRegiao(filiais: string[], hojeISO: string): Promise<{ te
     const { data: aberturas } = await supabaseAdmin.from("eventos")
         .select("filial, data, hora").in("filial", filiais).eq("ativo", true).eq("tipo", "Abertura de Turma")
         .gte("data", desde.toISOString().slice(0, 10)).lte("data", hojeISO).order("data", { ascending: false });
+    // Também pela turma cadastrada no Mercúrio (programa principal, nível PP/N1), a fonte oficial: a abertura
+    // nem sempre é cadastrada como evento (30/11/2026).
+    const unidades = (fs || []).map((f: any) => f.mercurio_unidade).filter(Boolean);
+    const { data: turmasMerc } = unidades.length ? await supabaseAdmin.from("mercurio_turmas")
+        .select("unidade, inicio, horario").in("unidade", unidades).eq("tipo", "P").in("nivel", ["PP", "N1"])
+        .gte("inicio", desde.toISOString().slice(0, 10)).lte("inicio", hojeISO).order("inicio", { ascending: false }) : { data: [] };
     const linhaTurmaRecente = (filial: string): string => {
-        const a = (aberturas || []).find((e: any) => e.filial === filial);
+        const unidade = (fs || []).find((f: any) => f.nome === filial)?.mercurio_unidade;
+        const tm = (turmasMerc || []).find((t: any) => t.unidade === unidade);
+        const a = (aberturas || []).find((e: any) => e.filial === filial) || (tm ? { data: tm.inicio, hora: tm.horario } : null);
         if (!a) return "";
         const limite = new Date(`${a.data}T12:00:00Z`); limite.setUTCDate(limite.getUTCDate() + 13);
         const proximas: string[] = [];
@@ -161,10 +169,16 @@ async function escolasDaRegiao(filiais: string[], hojeISO: string): Promise<{ te
             .map((e: any) => `   - ${dataBR(e.data)}${e.hora ? " " + String(e.hora).slice(0, 5) : ""}: ${e.nome}${e.tipo ? ` (${e.tipo})` : ""}${e.link_inscricao ? ` — inscrição: ${e.link_inscricao}` : ""}`);
         const mensalidade = Number(f.valor_mensalidade) > 0 ? `\n   Mensalidade do Curso de Filosofia para Viver: ${formatarReais(Number(f.valor_mensalidade))}` : "";
         const insta = f.instagram ? `\n   Instagram: ${f.instagram}` : "";
-        return `• Nova Acrópole ${f.nome_com_preposicao || f.nome} [${f.nome}]\n   Endereço: ${f.endereco || "não cadastrado (não informe endereço; ofereça o mapa)"} — mapa: ${linkMapsDaFilial(f)}${mensalidade}${insta}${linhaTurmaRecente(f.nome)}\n   Próximas atividades:\n${lista.length ? lista.join("\n") : "   - nenhuma cadastrada"}`;
+        const horario = f.horario_aulas ? `\n   Horário das aulas do Curso de Filosofia para Viver: ${f.horario_aulas} (o dia da semana depende da turma)` : "";
+        return `• Nova Acrópole ${f.nome_com_preposicao || f.nome} [${f.nome}]\n   Endereço: ${f.endereco || "não cadastrado (não informe endereço; ofereça o mapa)"} — mapa: ${linkMapsDaFilial(f)}${mensalidade}${horario}${insta}${linhaTurmaRecente(f.nome)}\n   Próximas atividades:\n${lista.length ? lista.join("\n") : "   - nenhuma cadastrada"}`;
     }).join("\n");
+    // Escolas que têm turma nova ou aula experimental/abertura na agenda: só delas o robô pode falar de turma nova.
+    const comTurma = (fs || []).filter((f: any) => linhaTurmaRecente(f.nome) || (evs || []).some((e: any) => e.filial === f.nome
+        && (e.tipo === "Abertura de Turma" || /aula (experimental|inaugural)|nova turma|novas turmas|abertura de turma/i.test(String(e.nome)))))
+        .map((f: any) => String(f.nome));
     return {
         texto,
+        comTurma,
         links: [...(evs || []).map((e: any) => e.link_inscricao), ...(fs || []).map((f: any) => f.instagram)].filter(Boolean),
         eventos: (evs || []).map((e: any) => ({ nome: String(e.nome), link: String(e.link_inscricao || ""), data: String(e.data || ""), filial: String(e.filial || "") })),
     };
@@ -230,6 +244,8 @@ O evento acima JÁ ACONTECEU. Esta conversa é um contato depois do evento, com 
 - Perguntas sobre estacionamento, acessibilidade, levar crianças/acompanhantes, duração exata, lanche ou qualquer dado que não está acima: não invente. Diga, em primeira pessoa, que vai ver isso e já responde (ex.: "Vou ver isso pra você e já te respondo!") e marque "precisa_humano": true com o motivo. Levar acompanhante: pode convidar, e o acompanhante também se inscreve pelo link.
 - Horário de término: se não estiver nos dados, nunca invente; diga que vai confirmar e marque "precisa_humano": true.
 - Valores (mensalidade, preço de curso ou evento, material, descontos): informe só o valor que está escrito nos dados acima (descrição do evento, instruções da campanha ou mensalidade cadastrada da escola), copiado exatamente, com "R$". Se o valor perguntado não estiver nos dados, nunca invente nem aproxime: diga, em primeira pessoa, que vai ver isso e já te passa, e marque "precisa_humano": true.
+- Dias, horários e valor do Curso de Filosofia para Viver: sempre têm resposta, mesmo sem turma aberta. Horário: use a linha "Horário das aulas" da escola (o dia da semana depende da turma). Valor: a "Mensalidade" cadastrada da escola, copiada exatamente. Não passe para atendente por isso.
+- Turma nova: só fale em turma nova, abertura de turma ou "última turma de 2026" se a escola tiver a linha "Turma nova ... aberta em" ou uma abertura de turma/aula experimental nas próximas atividades. Se não tiver, não diga que vai abrir turma: dê horário e valor, diga que a próxima turma ainda não tem data definida e ofereça avisar quando abrir.
 - Duração, carga horária, frequência das aulas, conteúdo do curso, quem é o professor ou qualquer detalhe que não esteja nos dados acima: não diga. Responda, em primeira pessoa, que vai ver isso e já te passa, e marque "precisa_humano": true.
 - Você fala como a escola ("nós", "eu"), nunca como alguém de fora: nunca diga "a equipe da escola vai te chamar/explicar", porque a pessoa já está falando com a escola. Quando você disse que ia ver algo, quem traz a resposta é uma pessoa nesta mesma conversa, não você: se a pessoa disser "pode sim"/"ok", responda só algo curto como "Combinado! Já te passo.", sem trazer a informação, e marque "precisa_humano": true. Nunca diga que já verificou, confirmou ou consultou alguém: você não consulta ninguém.
 - Problema para se inscrever (o site não abre, dá erro, "não consigo"): você não consegue mexer no site nem inscrever ninguém. Nunca diga que resolveu, corrigiu ou arrumou algo, nem que já fez ou garantiu a inscrição ou a vaga. Se a pessoa mostrar o aviso "Todos os campos são obrigatórios", explique que falta preencher algum campo, inclusive a escolha da unidade (a escola dela), antes de tocar em "Inscrever". Nos outros casos, diga que vai ver isso e já te passa, e marque "precisa_humano": true.
@@ -246,7 +262,7 @@ O evento acima JÁ ACONTECEU. Esta conversa é um contato depois do evento, com 
 - Outras cidades: a Nova Acrópole tem escolas em muitas cidades do Brasil, mas você não tem a lista nem os contatos delas. Nunca afirme que existe (ou que não existe) escola numa cidade específica: diga que ela pode procurar a unidade mais próxima no site acropole.org.br. Nunca ofereça "passar o contato".
 - Endereço: use só o que está nos dados (descrição do evento, instruções da campanha ou endereço da escola). Se não estiver, diga que vai confirmar ("precisa_humano": true) e ofereça o mapa da escola.
 - Escola de origem: a pessoa se aproximou da Nova Acrópole pela escola indicada como "escola de origem". Quando fizer sentido (ela gostou da ideia, perguntou sobre o curso, sobre a escola, ou disse que não pode ir ao evento mas tem interesse), conte de forma leve sobre a próxima atividade dessa escola, de preferência a abertura de turma ou a aula experimental do Curso de Filosofia para Viver, com data e link quando existirem. Uma menção por conversa, sem insistir.
-- Aula experimental na conversa de outro evento (ex.: Dia Mundial da Filosofia): somos uma escola só, então o mesmo contato serve para as duas coisas. Primeiro o evento: nunca fale da aula experimental na mensagem que apresenta o evento nem antes de a pessoa ter recebido os detalhes dele. Depois que a pessoa já resolveu o assunto do evento (disse que vai, já se inscreveu, ou disse que não pode ir) e só se a conversa abrir espaço para isso (a pessoa está receptiva, não está encerrando nem recusando contato), conte de forma natural, como quem lembra de uma novidade, em 1 ou 2 linhas que a escola de origem dela vai abrir a última turma de 2026 do Curso de Filosofia para Viver, convidando para a aula experimental gratuita, com data, hora e o link de inscrição DA AULA EXPERIMENTAL (nunca o da turma) copiados da lista daquela escola. Só uma vez na conversa, sem insistir, e só se essa aula experimental estiver na lista. Se a pessoa já perguntou sobre o curso, responda direto.
+- Aula experimental na conversa de outro evento (ex.: Dia Mundial da Filosofia): somos uma escola só, então o mesmo contato serve para as duas coisas. Primeiro o evento: nunca fale da aula experimental na mensagem que apresenta o evento nem antes de a pessoa ter recebido os detalhes dele. Depois que a pessoa já resolveu o assunto do evento (disse que vai, já se inscreveu, ou disse que não pode ir) e só se a conversa abrir espaço para isso (a pessoa está receptiva, não está encerrando nem recusando contato), conte de forma natural, como quem lembra de uma novidade, em 1 ou 2 linhas que a escola de origem dela vai abrir uma turma nova do Curso de Filosofia para Viver (só se a aula experimental ou abertura estiver na lista dela), convidando para a aula experimental gratuita, com data, hora e o link de inscrição DA AULA EXPERIMENTAL (nunca o da turma) copiados da lista daquela escola. Só uma vez na conversa, sem insistir, e só se essa aula experimental estiver na lista. Se a pessoa já perguntou sobre o curso, responda direto.
 - Se a pessoa disser que se mudou, que trabalha ou mora em outro bairro/setor, ou que outra unidade é mais perto, procure na lista de escolas acima a(s) mais provável(is) pela região mencionada e ofereça as atividades dessa unidade. Se não tiver certeza de qual é mais perto, cite as 2 ou 3 mais prováveis com o endereço/mapa e pergunte qual fica melhor. Registre em "escola_preferida" o nome exato entre colchetes da escola escolhida. Se ela se mudou para fora de Goiânia/Aparecida, marque "mudou_cidade": true e responda com gentileza.
 - "mudou_cidade" SÓ quando a pessoa disser que MORA em outra cidade ("me mudei", "moro em X agora", "estou morando em"). "Estou fora de Goiânia", "estou viajando", "não estou na cidade", "estou em Brasília" sem dizer que mora lá = ela está fora TEMPORARIAMENTE (ou explicando por que não foi/não pode ir): não marque mudou_cidade; acolha e diga que a convidamos quando voltar.
 - Se a pessoa disser que NÃO foi ao evento ("não participei", "só me inscrevi", "não consegui ir"): nunca diga "que bom que gostou" nem pergunte o que achou; reconheça com leveza ("sem problema"), e se fizer sentido mencione a próxima atividade da escola de origem.
@@ -599,6 +615,12 @@ export function valoresEmCentavos(texto: string): number[] {
     return out;
 }
 
+// "vai abrir a última turma", "turma nova", "abertura de turma"... (não pega "a próxima turma ainda não tem data").
+export function falaDeTurmaNova(texto: string): boolean {
+    return /\b(abrir|abre|abrindo|abriu|abertura)\b[^.!?\n]{0,30}\bturma\b|\bturma (nova|aberta)\b|\b(nova|última|ultima) turma\b|\bnovas turmas\b/i.test(texto)
+        && !/pr[oó]xima turma ainda n[aã]o|\bquando (abrir|abrirem|tiver|houver)\b/i.test(texto);
+}
+
 export function motivoBloqueioResposta(texto: string, linksPermitidos: string[] = [], valoresPermitidos: number[] = []): string | null {
     // Valor só sai se estiver cadastrado (descrição do evento, instruções ou mensalidade da escola).
     const permitidosValor = new Set(valoresPermitidos);
@@ -621,7 +643,7 @@ function saudacaoDoHorario(agora = new Date()): string {
 }
 
 async function decidir(c: any, ev: any, ctx: any, conversa: string, hojeISO: string, retomada: string | null = null, mesmoDia = false) {
-    const { texto: escolas, links, eventos } = await escolasDaRegiao(c.filiais, hojeISO);
+    const { texto: escolas, links, eventos, comTurma } = await escolasDaRegiao(c.filiais, hojeISO);
     const fixo = c.config?.aniversario ? promptAniversario(hojeISO, escolas) : promptFixo(c, ev, hojeISO, escolas);
     const dinamico = c.config?.aniversario ? promptDinamicoAniversario(ctx, conversa, retomada) : promptDinamico(ctx, conversa, retomada);
     let r = await chamarClaude({ apiKey: ANTHROPIC_API_KEY, modelo: MODELO, blocoCacheavel: fixo, blocoDinamico: dinamico, maxTokens: 700, functionName: "campanha-responder" });
@@ -645,6 +667,9 @@ async function decidir(c: any, ev: any, ctx: any, conversa: string, hojeISO: str
         if (typeof d.resposta === "string") d.resposta = corrigirDiasDaSemana(d.resposta.replace(/\s—\s/g, ", ").replace(/\*\*/g, "").trim(), hojeISO) || null;
         // Frase fixa quando ela acha que fala com o Henrique (o ajuste de saudação cortava o "Oii, como").
         if (c.config?.aniversario && d.reconheceu_pessoa) d.resposta = "Oii, como estão as coisas? Que bom falar com você!";
+        // Caso real 30/11 (Artur, Cidade Jardim): disse que a escola ia abrir turma sem nenhuma turma cadastrada.
+        const escolaConversa = String(d.escola_preferida || ctx?.lead?.filial || "");
+        d.sem_turma_cadastrada = !!escolaConversa && !comTurma.includes(escolaConversa);
         d.valores_permitidos = valoresEmCentavos(fixo + "\n" + String(c.config?.instrucoes || ""));
         d.links_permitidos = [...links, ev?.link_inscricao, c.config?.link_convite, ...(String(c.config?.instrucoes || "").match(/https?:\/\/\S+/g) || [])].filter(Boolean);
         return { decisao: d };
@@ -955,6 +980,7 @@ async function responder(pessoa: string, mensagemId: number | null, esperaSegund
     }
     let status = "sem_resposta";
     let bloqueio = d.resposta ? motivoBloqueioResposta(d.resposta, d.links_permitidos || [], d.valores_permitidos || []) : null;
+    if (!bloqueio && d.resposta && d.sem_turma_cadastrada && falaDeTurmaNova(d.resposta)) bloqueio = "falou de turma nova sem turma cadastrada na escola";
     if (!bloqueio && d.resposta && c.config?.aniversario) {
         const termo = citaAssuntoDelicado(d.resposta, h.texto);
         if (termo) bloqueio = `citou assunto delicado (${termo}) que a pessoa não mencionou`;

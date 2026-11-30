@@ -11925,3 +11925,16 @@ nos últimos 13 dias (aulas semanais no dia/hora da abertura; datas que aceitam 
 oferece a visita, pergunta se e em qual data a pessoa vai ("preciso avisar a escola") e, quando ela confirma, devolve
 `visita_turma` (DD/MM): etiqueta "Campanha: Visita à turma", lembrete do dia "Avisar a escola: ..." e aviso ao admin
 (CallMeBot). O robô não pausa. Simulado com Setor Oeste (abertura 26/11, quintas 20h: oferece 03/12 e 10/12).
+
+## Horário das aulas no cadastro + robô não inventa turma nova (30/11/2026)
+
+Caso real Artur (Cidade Jardim): pediu dias, horários e valores e o robô passou para atendente; antes disso tinha
+dito que "a escola vai abrir a última turma de 2026" sem nenhuma turma cadastrada (no Mercúrio, as últimas N1 de
+Cidade Jardim começaram em 03/08 e 27/08).
+- `filiais.horario_aulas` (`migracao_filial_horario_aulas.sql`, JÁ RODADA; editável em Gerenciar Filiais): "durante a
+  semana, à noite, das 20h às 22h"; Catalão e Barra do Garças das 19h30 às 21h30. Vai para o robô em cada escola com a
+  mensalidade; regra no prompt: dias/horário/valor sempre têm resposta, sem passar para atendente.
+- Turma nova: `linhaTurmaRecente()` também lê `mercurio_turmas` (tipo P, nível PP/N1, início nos últimos 13 dias),
+  não só o evento "Abertura de Turma". `escolasDaRegiao()` devolve `comTurma` (escolas com turma recente ou
+  abertura/aula experimental na agenda). Resposta que fala de turma nova (`falaDeTurmaNova()`) para escola fora dessa
+  lista é bloqueada e passa para atendente; "te aviso quando abrir" não bloqueia.

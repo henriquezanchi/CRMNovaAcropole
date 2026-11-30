@@ -2564,6 +2564,7 @@ async function renderizarListaFiliaisModal() {
                     ${campo('Nome', '', `<input type="text" data-campo="nome" value="${escapeHTML(f.nome)}" onchange="atualizarNomeFilial(${f.id}, this.value); atualizarResumoFilialModal(this)">`)}
                     ${campo('Nome na frase', 'Usado nas mensagens: "da Nova Acrópole do Jardim América".', `<input type="text" value="${escapeHTML(f.nome_com_preposicao || '')}" placeholder="do Jardim América" onchange="atualizarPreposicaoFilial(${f.id}, this.value)">`)}
                     ${campo('Endereço', 'Aparece na ficha de todo lead desta filial.', `<input type="text" value="${escapeHTML(f.endereco || '')}" onchange="atualizarEnderecoFilial(${f.id}, this.value)">`, true)}
+                    ${campo('Horário das aulas do curso', 'O robô usa quando perguntam dias e horários. Ex.: "durante a semana, à noite, das 20h às 22h".', `<input type="text" value="${escapeHTML(f.horario_aulas || '')}" placeholder="durante a semana, à noite, das 20h às 22h" onchange="atualizarHorarioAulasFilial(${f.id}, this.value)">`, true)}
                     ${campo('WhatsApp do chefe da filial', 'Só números, com 55 e DDD. Recebe aviso de aniversário e resumo de lead.', `<input type="text" inputmode="numeric" value="${escapeHTML(f.whatsapp_chefe_numero || '')}" placeholder="5562991234567" onchange="atualizarWhatsappChefeFilial(${f.id}, this.value)">`, true)}
                     ${campo('WhatsApp do secretário de economia', 'Recebe a cobrança mensal e os lembretes de pagamento. Em branco, vai para o chefe da filial.', `<input type="text" inputmode="numeric" value="${escapeHTML(f.whatsapp_economia || '')}" placeholder="5562991234567" onchange="atualizarWhatsappFuncaoFilial(${f.id}, 'whatsapp_economia', this.value)">`, true)}
                     ${campo('WhatsApp do secretário de abertura de turma', 'Contato da escola para inscrições e assuntos da abertura de turma.', `<input type="text" inputmode="numeric" value="${escapeHTML(f.whatsapp_abertura_turma || '')}" placeholder="5562991234567" onchange="atualizarWhatsappFuncaoFilial(${f.id}, 'whatsapp_abertura_turma', this.value)">`, true)}
@@ -2778,6 +2779,12 @@ async function atualizarEnderecoFilial(id, novoValor) {
     if (error) avisar('Erro ao salvar: ' + error.message);
 }
 
+
+async function atualizarHorarioAulasFilial(id, novoValor) {
+    novoValor = novoValor.trim();
+    const { error } = await window.supabaseClient.from(NOME_TABELA_FILIAIS).update({ horario_aulas: novoValor || null }).eq('id', id);
+    if (error) avisar('Erro ao salvar: ' + error.message);
+}
 
 async function adicionarFilial() {
     const nome = prompt('Nome da nova filial:');
