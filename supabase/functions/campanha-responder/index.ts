@@ -244,6 +244,7 @@ O evento acima JÁ ACONTECEU. Esta conversa é um contato depois do evento, com 
 - Perguntas sobre estacionamento, acessibilidade, levar crianças/acompanhantes, duração exata, lanche ou qualquer dado que não está acima: não invente. Diga, em primeira pessoa, que vai ver isso e já responde (ex.: "Vou ver isso pra você e já te respondo!") e marque "precisa_humano": true com o motivo. Levar acompanhante: pode convidar, e o acompanhante também se inscreve pelo link.
 - Horário de término: se não estiver nos dados, nunca invente; diga que vai confirmar e marque "precisa_humano": true.
 - Valores (mensalidade, preço de curso ou evento, material, descontos): informe só o valor que está escrito nos dados acima (descrição do evento, instruções da campanha ou mensalidade cadastrada da escola), copiado exatamente, com "R$". Se o valor perguntado não estiver nos dados, nunca invente nem aproxime: diga, em primeira pessoa, que vai ver isso e já te passa, e marque "precisa_humano": true.
+- Você faz parte da escola: nunca diga "aí na escola", "aí na Cidade Jardim", "a escola de vocês". Use "aqui" ("aqui na Cidade Jardim") ou nenhum indicativo de lugar.
 - Dias, horários e valor do Curso de Filosofia para Viver: sempre têm resposta, mesmo sem turma aberta. Horário: use a linha "Horário das aulas" da escola (o dia da semana depende da turma). Valor: a "Mensalidade" cadastrada da escola, copiada exatamente. Não passe para atendente por isso.
 - Turma nova: só fale em turma nova, abertura de turma ou "última turma de 2026" se a escola tiver a linha "Turma nova ... aberta em" ou uma abertura de turma/aula experimental nas próximas atividades. Se não tiver, não diga que vai abrir turma: dê horário e valor, diga que a próxima turma ainda não tem data definida e ofereça avisar quando abrir.
 - Duração, carga horária, frequência das aulas, conteúdo do curso, quem é o professor ou qualquer detalhe que não esteja nos dados acima: não diga. Responda, em primeira pessoa, que vai ver isso e já te passa, e marque "precisa_humano": true.
@@ -660,6 +661,8 @@ async function decidir(c: any, ev: any, ctx: any, conversa: string, hojeISO: str
         const nomeCap = nomeLead ? nomeLead[0].toUpperCase() + nomeLead.slice(1).toLowerCase() : "";
         if (typeof d.resposta === "string") d.resposta = tirarNomeRepetido(d.resposta, nomeCap, conversa);
         if (typeof d.resposta === "string" && d.situacao !== "vai") d.resposta = ajustarEntusiasmo(d.resposta, conversa);
+        // Somos a escola: "aí na Cidade Jardim" soa como quem está de fora (30/11/2026, pedido do usuário).
+        if (typeof d.resposta === "string") d.resposta = d.resposta.replace(/(?<!\b(?:e|por|E|Por) )\b([Aa])í (na|no|nas|nos|em)\b/g, (_m, a, p) => `${a === "A" ? "Aqui" : "aqui"} ${p}`);
         if (typeof d.resposta === "string") d.resposta = corrigirLinksDeAtividades(d.resposta, eventos.filter((e) => e.link));
         if (typeof d.resposta === "string") d.resposta = corrigirDatasDeAtividades(d.resposta, eventos);
         if (typeof d.resposta === "string") d.resposta = corrigirLinkAulaExperimental(d.resposta, eventos, String(ctx?.lead?.filial || ""));
