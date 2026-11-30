@@ -4790,6 +4790,34 @@ function mensagemEscritaPelaIaWpp(m) {
     return wppRespostasIa.textos.has(normalizarTextoIaWpp(m.corpo_texto));
 }
 
+// "Esperando a equipe" (30/11/2026): conversas que o robô passou para a equipe ou em que a pessoa pediu
+// atendente, ainda sem resposta de ninguém da equipe (crm_conversas_esperando_equipe). Botão fixo acima da lista.
+let wppEsperandoEquipe = new Map();
+let wppFiltroEsperandoEquipe = false;
+async function carregarEsperandoEquipeWpp() {
+    const { data, error } = await window.supabaseClient.rpc('crm_conversas_esperando_equipe');
+    if (error) { console.warn('Esperando a equipe:', error.message); return; }
+    wppEsperandoEquipe = new Map((data || []).map(r => [String(r.pessoa), r]));
+    const cont = document.getElementById('wppContagemEsperandoEquipe');
+    if (cont) cont.textContent = wppEsperandoEquipe.size ? `(${wppEsperandoEquipe.size})` : '(0)';
+    const btn = document.getElementById('wppBtnEsperandoEquipe');
+    if (btn) { btn.classList.toggle('tem', wppEsperandoEquipe.size > 0); btn.classList.toggle('ativo', wppFiltroEsperandoEquipe); }
+}
+function alternarFiltroEsperandoEquipeWpp(ligar) {
+    wppFiltroEsperandoEquipe = typeof ligar === 'boolean' ? ligar : !wppFiltroEsperandoEquipe;
+    const btn = document.getElementById('wppBtnEsperandoEquipe');
+    if (btn) btn.classList.toggle('ativo', wppFiltroEsperandoEquipe);
+    const searchEl = document.getElementById('wppSearch');
+    renderizarContatosWpp(searchEl ? searchEl.value : '');
+}
+// Atalho da Visão Geral: abre o WhatsApp já filtrado.
+function abrirEsperandoEquipeWpp() {
+    wppFiltroEsperandoEquipe = true;
+    if (typeof switchModule === 'function') switchModule('tab-whatsapp', 'WhatsApp Unificado', 'Caixa de entrada centralizada');
+    const btn = document.getElementById('wppBtnEsperandoEquipe');
+    if (btn) btn.classList.add('ativo');
+}
+
 let wppRespostasIaCarregadoEm = 0;
 async function carregarRespostasIaWpp({ forcar = false } = {}) {
     if (!forcar && wppRespostasIaCarregadoEm && Date.now() - wppRespostasIaCarregadoEm < 3 * 60 * 1000) return;
@@ -4930,6 +4958,7 @@ function htmlContatoWpp(lead, conversa, temSugestaoIa) {
                     ${htmlBadgeAtendenteWpp(lead)}
                     ${wppRespostasIa.porLead.has(String(id)) ? `<div class="wpp-ia-chip" title="A IA já respondeu nesta conversa">🤖 IA ${escapeHTML(new Date(wppRespostasIa.porLead.get(String(id))).toLocaleDateString('pt-BR', {day:'2-digit',month:'2-digit'}))}</div>` : ''}
                 </div>
+                ${wppEsperandoEquipe.has(String(id)) ? `<div class="wpp-esperando-chip" title="${escapeHTML(wppEsperandoEquipe.get(String(id)).motivo || '')}"><i class="fa-solid fa-user-clock"></i> Esperando a equipe: ${escapeHTML(String(wppEsperandoEquipe.get(String(id)).motivo || '').replace(/^Campanha [^:]*: /, '').slice(0, 70))}</div>` : ''}
                 ${htmlTimerJanelaWpp(conversa)}
             </div>
             <time class="wpp-contact-hora">${conversa?.ultima_mensagem_em ? escapeHTML(rotuloDataSeparadorWpp(conversa.ultima_mensagem_em) === 'Hoje' ? formatarHoraWpp(conversa.ultima_mensagem_em) : new Date(conversa.ultima_mensagem_em).toLocaleDateString('pt-BR', {day:'2-digit',month:'2-digit'})) : ''}</time>
@@ -5880,7 +5909,10 @@ async function renderizarContatosWpp(filtro = '') {
 
     const termo = (filtro || '').trim().toLowerCase();
 
-    await carregarRespostasIaWpp().catch(e => console.warn('Não carregou as respostas da IA:', e.message));
+    await Promise.all([
+        carregarRespostasIaWpp().catch(e => console.warn('Não carregou as respostas da IA:', e.message)),
+        carregarEsperandoEquipeWpp().catch(e => console.warn('Esperando a equipe:', e.message)),
+    ]);
     if (versao !== versaoListaWpp) return;
 
     const conversasValidas = [];
@@ -6014,6 +6046,14 @@ async function renderizarContatosWpp(filtro = '') {
         contatosExistentes = contatosExistentes
             .filter(c => wppRespostasIa.porLead.has(String(c.lead.pessoaIdentificador)))
             .sort((a, b) => quandoIa(b) - quandoIa(a));
+    }
+
+    // "Esperando a equipe": só essas conversas, quem espera há mais tempo primeiro.
+    if (wppFiltroEsperandoEquipe) {
+        const desde = c => new Date(wppEsperandoEquipe.get(String(c.lead.pessoaIdentificador))?.desde || 0);
+        contatosExistentes = contatosExistentes
+            .filter(c => wppEsperandoEquipe.has(String(c.lead.pessoaIdentificador)))
+            .sort((a, b) => desde(a) - desde(b));
     }
 
     // Fixada sempre sobe pro topo, INDEPENDENTE do modo de ordenação

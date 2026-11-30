@@ -105,6 +105,20 @@
                      português — nunca decide o número/nível. Pedido do
                      usuário (2026-09-21).
                 =========================================================== -->
+                <!-- WhatsApp — últimas 24 h (js/visao-geral.js, carregarRelatorio24h). Só consulta no banco,
+                     sem IA e sem custo; atualiza sozinho a cada hora. -->
+                <div class="agenda-geral-card" id="relatorio24hCard">
+                    <div class="agenda-geral-header">
+                        <div><i class="fa-brands fa-whatsapp"></i> WhatsApp — últimas 24 horas <span id="relatorio24hHora" style="font-size:11px; font-weight:400; opacity:0.8;"></span></div>
+                        <div class="agenda-geral-actions">
+                            <button class="btn-toggle" onclick="carregarRelatorio24h()"><i class="fa-solid fa-rotate"></i> Atualizar</button>
+                        </div>
+                    </div>
+                    <div class="activity-card" style="min-height:0;">
+                        <div id="relatorio24hConteudo"><div style="font-size:12px; color:var(--text-muted);">Carregando...</div></div>
+                    </div>
+                </div>
+
                 <div class="agenda-geral-card" id="diagnosticoIaCard">
                     <div class="agenda-geral-header">
                         <div><i class="fa-solid fa-stethoscope"></i> Diagnóstico de Saúde (IA)</div>
@@ -420,6 +434,7 @@
                         </label>
                         <button class="btn-toggle" style="width:100%; font-size:11px; padding:6px;" onclick="iniciarConviteJanelaAberta()" title="Manda um convite pra próxima Abertura de Turma da própria filial de cada lead com conversa aberta agora"><i class="fa-solid fa-bolt"></i> Convidar (Janela Aberta)</button>
                     </details>
+                    <button type="button" id="wppBtnEsperandoEquipe" class="wpp-btn-esperando-equipe" onclick="alternarFiltroEsperandoEquipeWpp()" title="Conversas que o robô passou para a equipe (ou em que a pessoa pediu atendente) e que ninguém respondeu ainda"><i class="fa-solid fa-user-clock"></i> Esperando a equipe <span id="wppContagemEsperandoEquipe"></span></button>
                     <div class="wpp-contact-list" id="wppContactList"></div>
                 </div>
                 <div class="drawer-chat" style="flex:1;">

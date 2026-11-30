@@ -11903,3 +11903,15 @@ nome, {{2}} mês, {{3}} escola). **O usuário aperta o botão ele mesmo**; nada 
 - **Atenção à capacidade:** número no TIER_250 e as campanhas usam até 240/dia; o disparo e as campanhas disputam a mesma
   vaga de 24 h (as campanhas também contam o que o disparo mandou). Para o aviso sair em 2–3 dias, baixar
   `campanha_parametros.teto_diario` enquanto ele roda, ou disparar cedo (8h, antes do planejamento das 08:25).
+
+## Relatório de WhatsApp das últimas 24 h + "Esperando a equipe" (30/11/2026)
+
+- `migracao_relatorio_24h_esperando_equipe.sql` (JÁ RODADA): `crm_relatorio_whatsapp_24h()` (jsonb: envios por status/origem,
+  erros por código, recebidas, % que respondeu ao convite, robô, convites por escola, envios por hora, saúde dos
+  números, convites fora do horário) e `crm_conversas_esperando_equipe()` (pausadas por "Passado para atendente"/
+  "Pedido de atendente" sem resposta de ninguém da equipe depois; saem ao responder ou religar o robô). Só banco,
+  sem IA nem Meta: custo zero.
+- Visão Geral: card "WhatsApp — últimas 24 horas" no topo (`carregarRelatorio24h()`, `js/visao-geral.js`), atualiza
+  ao abrir, no botão e a cada hora com a aba visível. O número "esperando a equipe" abre o WhatsApp filtrado.
+- WhatsApp Unificado: botão fixo "Esperando a equipe (N)" acima da lista (`alternarFiltroEsperandoEquipeWpp()`),
+  laranja quando há alguém, mostra só essas conversas (mais antiga primeiro) com o motivo no card.

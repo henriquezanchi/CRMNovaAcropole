@@ -13,6 +13,7 @@
 // se a filial está selecionada ou não."
 
 async function atualizarAgendaGeral() {
+    carregarRelatorio24h();
     carregarDiagnosticosIaRecentes();
     carregarAgendaGeralAniversariantes();
     carregarAgendaGeralLeadsPrioritarios();
@@ -610,3 +611,80 @@ async function carregarAgendaGeralEventosRecentes() {
             </div>`;
     }).join('');
 }
+
+// ---------------------------------------------------------
+// WhatsApp — últimas 24 horas (30/11/2026, pedido do usuário). Uma consulta só no banco
+// (crm_relatorio_whatsapp_24h): sem IA e sem a API da Meta, não tem custo. Atualiza ao abrir a
+// Visão Geral, no botão "Atualizar" e sozinho a cada hora.
+// ---------------------------------------------------------
+const ROTULO_ERRO_WPP_24H = {
+    '131049': 'Retidas pela Meta (a pessoa já recebe muitas mensagens de empresas)',
+    '131026': 'Número sem WhatsApp',
+    '130472': 'Fora por um teste da própria Meta',
+    '131042': 'Pagamento pendente na Meta',
+    '131047': 'Janela de 24 h fechada',
+    '131050': 'A pessoa parou de receber mensagens de marketing',
+    '131056': 'Muitas mensagens seguidas para o mesmo número',
+    '130429': 'Limite de envio por segundo',
+};
+
+function _numero24h(valor, rotulo, detalhe, aoClicar) {
+    const clique = aoClicar ? ` role="button" tabindex="0" style="cursor:pointer;" onclick="${aoClicar}"` : '';
+    return `<div class="rel24h-numero"${clique}><strong>${valor}</strong><span>${rotulo}</span>${detalhe ? `<small>${detalhe}</small>` : ''}</div>`;
+}
+
+async function carregarRelatorio24h() {
+    const alvo = document.getElementById('relatorio24hConteudo');
+    if (!alvo) return;
+    const { data: r, error } = await window.supabaseClient.rpc('crm_relatorio_whatsapp_24h');
+    if (error || !r) {
+        alvo.innerHTML = `<div style="font-size:12px; color:var(--text-muted);">Não foi possível carregar o relatório${error ? ': ' + escapeHTML(error.message) : ''}.</div>`;
+        return;
+    }
+    const hora = document.getElementById('relatorio24hHora');
+    if (hora) hora.textContent = `· atualizado às ${new Date(r.gerado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+    const st = r.saida_status || {};
+    const chegaram = (st.entregue || 0) + (st.lido || 0);
+    const robo = r.robo || {};
+    const taxa = r.convidados ? Math.round(100 * (r.responderam_convite || 0) / r.convidados) : 0;
+    const numeros = [
+        _numero24h(r.saida_total || 0, 'enviadas', `${chegaram} chegaram · ${st.lido || 0} lidas · ${st.falhou || 0} falharam`),
+        _numero24h(r.recebidas || 0, 'recebidas', `de ${r.pessoas_que_escreveram || 0} pessoas`),
+        _numero24h(`${taxa}%`, 'responderam ao convite', `${r.responderam_convite || 0} de ${r.convidados || 0} convidados`),
+        _numero24h(robo.respondida || 0, 'respostas do robô', `${robo.sem_resposta || 0} sem resposta · ${robo.resposta_automatica || 0} automáticas`),
+        _numero24h(r.esperando_equipe || 0, 'esperando a equipe', r.esperando_equipe ? 'toque para abrir' : 'nenhuma agora', r.esperando_equipe ? 'abrirEsperandoEquipeWpp()' : ''),
+    ].join('');
+
+    const avisos = [];
+    if (r.fora_do_horario > 0) avisos.push(`${r.fora_do_horario} convite(s) saíram fora do horário das campanhas (antes das 8h ou depois das 20h).`);
+    (r.contas || []).forEach(c => {
+        if (!c.ok) avisos.push(`Número ${escapeHTML(c.numero || c.phone_number_id)}: ${escapeHTML(String(c.problema || 'com problema').slice(0, 140))}`);
+        else if (c.quality_rating && c.quality_rating !== 'GREEN') avisos.push(`Número ${escapeHTML(c.numero || '')} com qualidade ${c.quality_rating === 'YELLOW' ? 'amarela' : 'vermelha'}.`);
+    });
+    const contas = (r.contas || []).filter(c => c.ok).map(c =>
+        `${escapeHTML(c.numero || c.phone_number_id)}: ${c.quality_rating === 'GREEN' ? 'qualidade verde' : escapeHTML(c.quality_rating || '?')}, limite ${escapeHTML(String(c.messaging_limit_tier || '').replace('TIER_', '') || '?')}/dia`).join(' · ');
+
+    const linhasOrigem = (r.saida_origem || []).map(o => `<tr><td>${escapeHTML(o.origem)}</td><td>${o.total}</td><td>${o.falhas || 0}</td></tr>`).join('');
+    const linhasErro = (r.erros || []).map(e => `<tr><td>${escapeHTML(ROTULO_ERRO_WPP_24H[e.codigo] || 'Erro ' + e.codigo)}</td><td>${e.total}</td></tr>`).join('');
+    const linhasEscola = (r.convites_por_escola || []).map(e => `<tr><td>${escapeHTML(e.filial)}</td><td>${e.enviados}</td><td>${e.na_fila}</td><td>${e.cancelados}</td></tr>`).join('');
+    const maxHora = Math.max(1, ...(r.saida_por_hora || []).map(h => h.total));
+    const barras = (r.saida_por_hora || []).map(h => {
+        const hh = String(h.hora).slice(11, 13);
+        const fora = Number(hh) < 8 || Number(hh) >= 20;
+        return `<div class="rel24h-barra${fora ? ' fora' : ''}" title="${hh}h: ${h.total} enviadas, ${h.falhas} falharam"><div style="height:${Math.round(100 * h.total / maxHora)}%"></div><span>${hh}</span></div>`;
+    }).join('');
+
+    alvo.innerHTML = `
+        <div class="rel24h-numeros">${numeros}</div>
+        ${avisos.length ? `<div class="rel24h-avisos">${avisos.map(a => `<div><i class="fa-solid fa-triangle-exclamation"></i> ${a}</div>`).join('')}</div>` : ''}
+        ${contas ? `<div class="rel24h-contas"><i class="fa-solid fa-signal"></i> ${contas}</div>` : ''}
+        <div class="rel24h-grade">
+            <div><h4>Quem mandou</h4><table class="rel24h-tabela"><tr><th></th><th>Total</th><th>Falhas</th></tr>${linhasOrigem}</table></div>
+            <div><h4>Por que falharam</h4>${linhasErro ? `<table class="rel24h-tabela"><tr><th></th><th>Total</th></tr>${linhasErro}</table>` : '<p class="rel24h-vazio">Nenhuma falha.</p>'}</div>
+            <div><h4>Convites por escola</h4>${linhasEscola ? `<table class="rel24h-tabela"><tr><th></th><th>Enviados</th><th>Na fila</th><th>Cancelados</th></tr>${linhasEscola}</table>` : '<p class="rel24h-vazio">Nenhum convite.</p>'}</div>
+        </div>
+        ${barras ? `<h4 style="margin:12px 0 4px; font-size:12px;">Envios por hora (laranja = fora do horário)</h4><div class="rel24h-barras">${barras}</div>` : ''}`;
+}
+
+// Atualiza sozinho a cada hora, só com a aba aberta no navegador.
+setInterval(() => { if (!document.hidden) carregarRelatorio24h(); }, 60 * 60 * 1000);
