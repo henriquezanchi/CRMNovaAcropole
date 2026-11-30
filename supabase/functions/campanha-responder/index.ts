@@ -134,6 +134,25 @@ async function escolasDaRegiao(filiais: string[], hojeISO: string): Promise<{ te
         .select("filial, nome, tipo, data, hora, link_inscricao")
         .in("filial", filiais).eq("ativo", true).gte("data", hojeISO).lte("data", ate.toISOString().slice(0, 10))
         .order("data");
+    // Turma aberta há menos de 2 semanas (30/11/2026, regra do usuário): sem aula experimental marcada, a pessoa
+    // pode assistir a uma aula da turma nova sem compromisso. Aulas semanais no mesmo dia/hora da abertura.
+    const desde = new Date(`${hojeISO}T12:00:00Z`); desde.setUTCDate(desde.getUTCDate() - 13);
+    const { data: aberturas } = await supabaseAdmin.from("eventos")
+        .select("filial, data, hora").in("filial", filiais).eq("ativo", true).eq("tipo", "Abertura de Turma")
+        .gte("data", desde.toISOString().slice(0, 10)).lte("data", hojeISO).order("data", { ascending: false });
+    const linhaTurmaRecente = (filial: string): string => {
+        const a = (aberturas || []).find((e: any) => e.filial === filial);
+        if (!a) return "";
+        const limite = new Date(`${a.data}T12:00:00Z`); limite.setUTCDate(limite.getUTCDate() + 13);
+        const proximas: string[] = [];
+        for (let k = 0; k <= 2; k++) {
+            const d = new Date(`${a.data}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + 7 * k);
+            const iso = d.toISOString().slice(0, 10);
+            if (iso >= hojeISO && d <= limite) proximas.push(dataBR(iso));
+        }
+        if (!proximas.length) return "";
+        return `\n   Turma nova do Curso de Filosofia para Viver, aberta em ${dataBR(a.data)}: nas 2 primeiras semanas dá para assistir a uma aula SEM COMPROMISSO (visita). Aulas: ${diaDaSemana(a.data)}${a.hora ? ", às " + String(a.hora).slice(0, 5) : ""}. Datas que aceitam visita: ${proximas.join(" e ")}.`;
+    };
     const texto = (fs || []).map((f: any) => {
         const proprios = (evs || []).filter((e: any) => e.filial === f.nome && !/mundial da filosofia/i.test(e.nome));
         const vistos = new Set<string>();
@@ -142,7 +161,7 @@ async function escolasDaRegiao(filiais: string[], hojeISO: string): Promise<{ te
             .map((e: any) => `   - ${dataBR(e.data)}${e.hora ? " " + String(e.hora).slice(0, 5) : ""}: ${e.nome}${e.tipo ? ` (${e.tipo})` : ""}${e.link_inscricao ? ` — inscrição: ${e.link_inscricao}` : ""}`);
         const mensalidade = Number(f.valor_mensalidade) > 0 ? `\n   Mensalidade do Curso de Filosofia para Viver: ${formatarReais(Number(f.valor_mensalidade))}` : "";
         const insta = f.instagram ? `\n   Instagram: ${f.instagram}` : "";
-        return `• Nova Acrópole ${f.nome_com_preposicao || f.nome} [${f.nome}]\n   Endereço: ${f.endereco || "não cadastrado (não informe endereço; ofereça o mapa)"} — mapa: ${linkMapsDaFilial(f)}${mensalidade}${insta}\n   Próximas atividades:\n${lista.length ? lista.join("\n") : "   - nenhuma cadastrada"}`;
+        return `• Nova Acrópole ${f.nome_com_preposicao || f.nome} [${f.nome}]\n   Endereço: ${f.endereco || "não cadastrado (não informe endereço; ofereça o mapa)"} — mapa: ${linkMapsDaFilial(f)}${mensalidade}${insta}${linhaTurmaRecente(f.nome)}\n   Próximas atividades:\n${lista.length ? lista.join("\n") : "   - nenhuma cadastrada"}`;
     }).join("\n");
     return {
         texto,
@@ -220,6 +239,7 @@ O evento acima JÁ ACONTECEU. Esta conversa é um contato depois do evento, com 
 - Inscrição: nunca diga que não precisa se inscrever, reservar ou garantir a vaga. Todas as atividades pedem inscrição pelo link.
 - Outras atividades da lista de escolas (palestras, cursos, aulas experimentais de outras datas): você só conhece nome, data, hora e link. Copie data, hora e link exatamente da linha daquela atividade (nunca troque o link pelo de outro evento, nunca use outra data). Não descreva o conteúdo além do nome, a menos que isso esteja nas instruções da campanha.
 - Entrada: palestras abertas das escolas têm entrada franca (gratuita). Cursos livres, workshops, oficinas e o Curso de Filosofia para Viver não são gratuitos: o valor deles só pode ser dito se estiver nos dados acima.
+- Visita à turma nova (regra da escola): se a pessoa pedir a aula experimental ou quiser conhecer o curso, e a escola dela NÃO tiver aula experimental futura nas próximas atividades, mas tiver a linha "Turma nova ... aberta em", diga que no momento não há aula experimental programada, mas que ela pode assistir a uma aula da turma nova sem compromisso (dia, hora e endereço da lista). Pergunte se ela pretende ir e em qual das datas que aceitam visita, explicando que você precisa avisar a escola. Quando ela confirmar uma dessas datas, agradeça, confirme dia, hora e endereço e preencha "visita_turma" com a data (DD/MM). Nunca ofereça visita fora dessas datas e não passe para atendente por isso. Nessa situação a regra abaixo (ver com a direção) não se aplica.
 - Curso de Filosofia para Viver: o que é gratuito é só a aula experimental. Nunca diga que a primeira aula, o curso ou a matrícula são gratuitos. Se a pessoa não puder ir à aula experimental (viagem, compromisso), diga que vai ver com a direção da escola se ela pode conhecer na primeira aula sem custo, e marque "precisa_humano": true. Nunca prometa que a primeira aula será gratuita.
 - Curso de Filosofia para Viver, formato: aulas uma vez por semana, com 2 horas de duração e intervalo de 20 minutos; o curso dura de 4 a 6 meses (cerca de 20 encontros, 40 horas). Não exige experiência prévia.
 - Grade do curso (conteúdo oficial, acropole.org.br; pode ser passada quando a pessoa perguntar "o que se estuda", "grade", "programa", "temas"): a sabedoria da Índia (Bhagavad Gita); os mistérios do Tibet (A Voz do Silêncio); a filosofia budista (Dhammapada); a sabedoria da China (Analectos de Confúcio); o conceito de justiça (A República, Platão); a busca da felicidade (Ética a Nicômaco, Aristóteles); o neoplatonismo (Enéadas, Plotino); a justiça universal no Antigo Egito; Roma e o estoicismo (Sêneca, Epicteto e Marco Aurélio); história, mitologia e símbolos; liberdade e destino (Cícero); práticas de psicologia (memória, consciência, imaginação). Inclui exercícios práticos de atenção, concentração, inteligência emocional e desenvolvimento de hábitos e virtudes. Resuma em poucas linhas, no tom da conversa; não é uma lista por aula, então nunca diga "aula 1 é X".
@@ -252,7 +272,7 @@ O evento acima JÁ ACONTECEU. Esta conversa é um contato depois do evento, com 
 - Datas: use a tabela de calendário acima; nunca calcule dia da semana de cabeça.
 
 Responda SOMENTE com JSON válido, sem texto antes ou depois:
-{"resposta": "texto" ou null, "enviar_arte": true|false, "situacao": "vai"|"talvez"|"nao_vai"|"quer_info"|"outro", "nao_contatar": true|false, "numero_errado": true|false, "nome_informado": "nome que a própria pessoa disse ser o dela" ou null, "mudou_cidade": true|false, "escola_preferida": "nome exato entre colchetes" ou null, "precisa_humano": true|false, "motivo_humano": "texto curto" ou null${c.config?.pos_evento ? ', "foi_ao_evento": true|false|null' : ""}}`;
+{"resposta": "texto" ou null, "enviar_arte": true|false, "situacao": "vai"|"talvez"|"nao_vai"|"quer_info"|"outro", "nao_contatar": true|false, "numero_errado": true|false, "nome_informado": "nome que a própria pessoa disse ser o dela" ou null, "mudou_cidade": true|false, "escola_preferida": "nome exato entre colchetes" ou null, "visita_turma": "DD/MM" ou null, "precisa_humano": true|false, "motivo_humano": "texto curto" ou null${c.config?.pos_evento ? ', "foi_ao_evento": true|false|null' : ""}}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -725,6 +745,17 @@ async function aplicarDecisao(pessoa: string, c: any, ev: any, d: any, filialLea
             .eq("evento_id", c.evento_id).eq("pessoaIdentificador", pessoa).eq("origem", "crm");
     }
     if (d.mudou_cidade) await alterarTags(pessoa, { adicionar: ["Conversa: Mudou de Cidade"] });
+    // Visita à turma nova confirmada: a escola precisa ficar sabendo (aviso + lembrete; o robô continua).
+    const visita = typeof d.visita_turma === "string" ? d.visita_turma.trim() : "";
+    if (/^\d{2}\/\d{2}$/.test(visita)) {
+        const { data: l } = await supabaseAdmin.from("leads_inscricoes").select("pessoaNome").eq("pessoaIdentificador", pessoa).maybeSingle();
+        const nome = l?.pessoaNome || "Contato";
+        await alterarTags(pessoa, { adicionar: ["Campanha: Visita à turma"] });
+        await supabaseAdmin.from("leads_inscricoes").update({
+            lembrete_em: hojeBrasilia(), lembrete_nota: `Avisar a escola: ${nome} vai assistir à aula da turma nova em ${visita} (sem compromisso).`,
+        }).eq("pessoaIdentificador", pessoa);
+        await avisarAtendimentoPendente(`📅 CRM: visita à turma nova\n${filialLead || ""}: ${nome} vai assistir à aula de ${visita}. Avisar a escola.`);
+    }
     // Só aviso: "Contato em conferência" bloqueava todo envio e deixou sem resposta
     // quem só tinha mandado a mensagem automática da empresa (caso real 04/11).
     // "nome_informado" só vale se o número já foi apontado como de outra pessoa

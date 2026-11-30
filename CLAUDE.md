@@ -11915,3 +11915,13 @@ nome, {{2}} mês, {{3}} escola). **O usuário aperta o botão ele mesmo**; nada 
   ao abrir, no botão e a cada hora com a aba visível. O número "esperando a equipe" abre o WhatsApp filtrado.
 - WhatsApp Unificado: botão fixo "Esperando a equipe (N)" acima da lista (`alternarFiltroEsperandoEquipeWpp()`),
   laranja quando há alguém, mostra só essas conversas (mais antiga primeiro) com o motivo no card.
+
+## Visita à turma nova nas 2 primeiras semanas (30/11/2026)
+
+Regra do usuário (caso Valéria, Setor Oeste): sem aula experimental marcada, quem quer conhecer o curso pode assistir a
+uma aula da turma nova SEM COMPROMISSO nas 2 primeiras semanas depois da abertura. `escolasDaRegiao()`
+(`campanha-responder`) acrescenta a linha "Turma nova ... aberta em" para a escola com evento `tipo='Abertura de Turma'`
+nos últimos 13 dias (aulas semanais no dia/hora da abertura; datas que aceitam visita até 13 dias depois). O robô
+oferece a visita, pergunta se e em qual data a pessoa vai ("preciso avisar a escola") e, quando ela confirma, devolve
+`visita_turma` (DD/MM): etiqueta "Campanha: Visita à turma", lembrete do dia "Avisar a escola: ..." e aviso ao admin
+(CallMeBot). O robô não pausa. Simulado com Setor Oeste (abertura 26/11, quintas 20h: oferece 03/12 e 10/12).
