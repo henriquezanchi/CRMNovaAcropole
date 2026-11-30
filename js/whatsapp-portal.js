@@ -291,7 +291,8 @@ document.addEventListener('DOMContentLoaded', () => setTimeout(atualizarSecoesWp
 // Disparo do aviso de pagamento (30/11/2026). Edge Function portal-disparo (admin + senha): "estado" (modelo na
 // Meta, limite/qualidade do número), "preparar" (lista vinda do Portal, sem enviar), "iniciar" (só com o modelo
 // APROVADO), "pausar", "cancelar". O envio é feito pelo trabalhador (cron a cada minuto) no ritmo do disparo,
-// das 8h às 20h, parando sozinho no limite diário da Meta, em qualidade vermelha ou com mais de 20% de falhas.
+// das 8h às 20h. Só para no limite diário da Meta (o resto sai depois, sozinho), em qualidade VERMELHA (avisa o admin)
+// ou pelo botão. Quem pediu para não receber (portal_nao_contatar) é pulado.
 // Progresso pela rpc portal_disparo_progresso (só números) a cada 5 s enquanto o painel está aberto.
 // ==========================================================
 
@@ -414,14 +415,14 @@ function renderizarPreviaDisparoPortal() {
     const vagas = Number(disparoPortalEstado?.saude?.vagas ?? 0);
     previa.innerHTML = `
         <h4 class="filial-grupo">2. Conferir</h4>
-        <p style="font-size:13px;"><strong>${Number(r.naFila)}</strong> pessoa(s) vão receber o aviso${r.jaRecebeu ? ` (${r.jaRecebeu} já receberam o aviso do mesmo mês e ficam de fora)` : ''}. Ao lado de cada escola: quantos recebem, de quantos ativos.</p>
+        <p style="font-size:13px;"><strong>${Number(r.naFila)}</strong> pessoa(s) vão receber o aviso${r.jaRecebeu ? ` (${r.jaRecebeu} já receberam o aviso do mesmo mês e ficam de fora)` : ''}${r.pediramParaSair ? ` · ${r.pediramParaSair} pediram para não receber mensagens e ficam de fora` : ''}. Ao lado de cada escola: quantos recebem, de quantos ativos.</p>
         ${meses ? `<p class="filial-campo-ajuda">Mês no aviso: ${meses}</p>` : ''}
         ${excl ? `<details><summary style="font-size:12px;">Quem ficou de fora e por quê</summary><ul class="disparo-portal-lista">${excl}</ul></details>` : ''}
         ${amostra ? `<details open><summary style="font-size:12px;">Como a mensagem chega (5 primeiras)</summary><ul class="disparo-portal-lista">${amostra}</ul></details>` : ''}
         <h4 class="filial-grupo">3. Enviar</h4>
         <div class="disparo-portal-confirmar">
             <p>Enviar para <strong>${Number(r.naFila)} pessoas</strong>? Custo estimado <strong>${escapeHTML(r.custoEstimado)}</strong> (R$ 0,035 por mensagem de utilidade).</p>
-            ${vagas < r.naFila ? `<p class="filial-campo-ajuda">Agora cabem cerca de ${vagas} no limite da Meta; o resto sai sozinho conforme abrir vaga.</p>` : ''}
+            ${vagas < r.naFila ? `<p class="wpp-oficial-aviso">Limite diário da Meta: agora cabem cerca de <strong>${vagas}</strong>. Os outros ${Number(r.naFila) - vagas} ficam na fila e recebem depois, sozinhos (em geral no dia seguinte). Ninguém é perdido.</p>` : ''}
             ${aprovado ? '' : '<p class="wpp-oficial-aviso">O modelo ainda não foi aprovado pela Meta. O botão libera quando for aprovado (clique em "Consultar" de novo).</p>'}
             <label style="font-size:12px; display:flex; gap:6px; align-items:center; margin:6px 0;"><input type="checkbox" id="disparoPortalCiente" ${aprovado && r.naFila ? '' : 'disabled'}> Conferi a lista e quero enviar agora.</label>
             <button class="btn-primary disparo-portal-enviar" ${aprovado && r.naFila ? '' : 'disabled'} onclick="iniciarDisparoPortal(${Number(r.disparoId)})"><i class="fa-solid fa-paper-plane"></i> Enviar para ${Number(r.naFila)} pessoas</button>

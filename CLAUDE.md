@@ -11878,10 +11878,18 @@ nome, {{2}} mês, {{3}} escola). **O usuário aperta o botão ele mesmo**; nada 
   {simular?}`, `teste_admin {enviar?}`. Trabalhador: 8h–20h Brasília (fora disso pausa e volta às 8h); limite da Meta
   (Graph `messaging_limit_tier`/`whatsapp_business_manager_messaging_limit`) − reserva − usados em 24 h (campanhas
   incluídas) → pausa e tenta de novo em 1 h; modelo não aprovado → tenta em 30 min; qualidade RED/LOW ou número não
-  CONNECTED, ou > 20% de falhas nas últimas 100 (mín. 20) → para até alguém retomar; erro da conta (131042, 131048,
-  368...) para; 130429 volta em 5 min. Envia direto na Graph pelo número da agência (`PHONE_ID_PADRAO`; o modelo só existe
+  CONNECTED → tenta em 30 min. **Regra do dono (30/11): a quantidade não pode cair** — só param o limite diário (resto
+  fica para depois), a qualidade VERMELHA (para até "Retomar" e avisa o admin por `lembrete-scraper`/CallMeBot) e o botão.
+  Amarela e taxa de erro NÃO param; erro da conta (131042, 131048, 368...) devolve o item à fila e tenta em 30 min
+  (130429 em 5 min). Envia direto na Graph pelo número da agência (`PHONE_ID_PADRAO`; o modelo só existe
   na WABA da agência), grava em `mensagens_whatsapp` como "Disparo do Portal" (cadastro/filial da última mensagem do
-  telefone, como o `whatsapp-send`), pula quem tem "Não Contatar" no CRM. O CRM não tem chave global de pausa do
+  telefone, como o `whatsapp-send`), pula quem tem "Não Contatar" no CRM e quem está em `portal_nao_contatar`.
+- **Lista de exclusão do Portal** (`migracao_portal_nao_contatar.sql`, JÁ RODADA; tabela sem policy): o
+  `whatsapp-webhook` (`tratarMensagemDoPortal`) grava a chave quando um aluno do Portal escreve/toca
+  `PEDIDO_NAO_CONTATAR` + "não quero receber"/"não mande mais" sozinhos (`PEDIDO_NAO_CONTATAR_PORTAL`), reserva a
+  mensagem em `portal_respostas_bot` (o robô do Portal não responde), registra `log_atividade`
+  `portal_pedido_nao_contatar` e manda a confirmação de saída uma vez (se o cadastro do CRM já não a mandou). "Cliquei
+  errado" em até 24 h tira da lista. `preparar` conta `pediramParaSair`. O CRM não tem chave global de pausa do
   WhatsApp (a de 30/10 só desligava crons); para parar tudo: botão Pausar ou `update portal_disparos set
   status='pausado', retomar_em=null where status='enviando'`.
 - **Tela:** seção Portal do WhatsApp > botão "Aviso de pagamento" (`js/whatsapp-portal.js`, modal

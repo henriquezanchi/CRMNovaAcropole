@@ -345,12 +345,43 @@ function horarioComercialAgora(): boolean {
  * seção "Portal" do CRM (portal_atendimentos) e é respondida pelo robô do Portal (portal-responder), nunca pelo robô
  * das campanhas. O disparo sai pelo pg_net (assíncrono) como o das campanhas; o cron a cada minuto é a rede de segurança.
  */
-async function tratarMensagemDoPortal(numero: string, waMessageId: string): Promise<boolean> {
+// Pedido de não receber mais mensagens do Portal (30/11/2026, pedido do dono): as frases inequívocas de sempre
+// (PEDIDO_NAO_CONTATAR) e mais "não quero receber" sozinho. Vai para portal_nao_contatar (pulado em todo disparo do
+// aviso de pagamento) e recebe a confirmação de saída uma vez; o robô do Portal não responde essa mensagem.
+const PEDIDO_NAO_CONTATAR_PORTAL = [
+    ...PEDIDO_NAO_CONTATAR,
+    /^\s*n[ãa]o\s+quero\s+(mais\s+)?receber(\s+mais)?\s*[.!]*\s*$/i,
+    /^\s*n[ãa]o\s+(me\s+)?(mande|envie)\s+mais(\s+nada)?\s*[.!]*\s*$/i,
+];
+
+async function tratarMensagemDoPortal(numero: string, waMessageId: string, texto = "", confirmadoPeloCadastro = false): Promise<boolean> {
     const chave = chaveTelefone(numero);
     const contato = await contatoDoPortal(chave);
     if (!contato || !chave) return false;
     await supabaseAdmin.from("portal_atendimentos").upsert({ chave, telefone: numero }, { onConflict: "chave", ignoreDuplicates: true });
     const { data: m } = await supabaseAdmin.from(NOME_TABELA_MENSAGENS).select("id").eq("wa_message_id", waMessageId).maybeSingle();
+    if (texto && PEDIDO_NAO_CONTATAR_PORTAL.some((re) => re.test(texto))) {
+        const { data: ja } = await supabaseAdmin.from("portal_nao_contatar").select("chave").eq("chave", chave).maybeSingle();
+        await supabaseAdmin.from("portal_nao_contatar").upsert({ chave, telefone: numero, trecho: texto.slice(0, 200) }, { onConflict: "chave", ignoreDuplicates: true });
+        // Reserva a mensagem para o robô do Portal não responder por cima.
+        if (m) await supabaseAdmin.from("portal_respostas_bot").insert({ mensagem_id: m.id, chave, status: "respondido", acao: "nao_contatar", respondido_em: new Date().toISOString() }).then(() => {}, () => {});
+        await supabaseAdmin.from("log_atividade").insert({
+            filial: "GLOBAL", acao: "portal_pedido_nao_contatar", autor: "Recebimento do WhatsApp", pessoa_ids: [], detalhes: { chave, trecho: texto.slice(0, 200) },
+        }).then(() => {}, () => {});
+        if (!ja && !confirmadoPeloCadastro) {
+            await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/whatsapp-send`, {
+                method: "POST",
+                headers: { Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`, "Content-Type": "application/json" },
+                body: JSON.stringify({ telefoneWhatsapp: numero, portal: true, tipo: "texto", texto: TEXTO_CONFIRMACAO_NAO_CONTATAR, atendenteNome: "Confirmação automática" }),
+            }).then((x) => x.body?.cancel()).catch((e) => console.warn("Confirmação de saída do Portal não enviada:", e));
+        }
+        return true;
+    }
+    // Engano em até 24 h ("cliquei errado", "pode continuar mandando"): sai da lista.
+    if (texto && ENGANO_NAO_CONTATAR.some((re) => re.test(texto))) {
+        await supabaseAdmin.from("portal_nao_contatar").delete().eq("chave", chave)
+            .gte("criado_em", new Date(Date.now() - 24 * 3600_000).toISOString()).then(() => {}, () => {});
+    }
     if (m) await supabaseAdmin.rpc("executar_portal_responder", { p_corpo: { chave, mensagem_id: m.id } });
     return true;
 }
@@ -634,7 +665,9 @@ Deno.serve(async (req) => {
                 // que a Meta espera. Fora do horário, o cron a cada minuto responde.
                 // Aluno do Portal do Aluno (29/11/2026): vai para a seção Portal e o robô do Portal; o das campanhas fica de fora.
                 const doPortal = !error && robosPodem
-                    ? await tratarMensagemDoPortal(String(msg.from || ""), msg.id).catch((e) => { console.warn("Portal não acionado:", e); return false; })
+                    ? await tratarMensagemDoPortal(String(msg.from || ""), msg.id,
+                        ["text", "button", "interactive"].includes(msg.type) ? extrairTexto(msg) : "",
+                        !!match?.pessoaIdentificador).catch((e) => { console.warn("Portal não acionado:", e); return false; })
                     : false;
                 if (!error && !doPortal && match?.pessoaIdentificador && robosPodem) {
                     await acionarRespostaCampanha(match.pessoaIdentificador, msg.id).catch((e) => console.warn("Resposta da campanha não acionada:", e));

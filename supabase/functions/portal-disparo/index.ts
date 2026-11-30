@@ -16,12 +16,15 @@
 //   teste_admin {enviar?}  um disparo só com o WhatsApp do administrador (WHATSAPP_NUMERO_ADMIN), com o nome/mês/
 //                          escola dele no Portal. Envia de verdade só com enviar=true e o modelo APROVADO.
 //
-// Regras do trabalhador: envia entre 8h e 20h de Brasília; ritmo do disparo (padrão 60/min); para no limite de
-// pessoas diferentes em 24 h do número (limite da Meta − reserva, contando campanhas e tudo mais) e volta sozinho
-// 1 h depois; para (até alguém iniciar de novo) se a qualidade ficar vermelha, o número desconectar, ou mais de 20%
-// das últimas 100 mensagens falharem; nunca manda o aviso do mesmo mês duas vezes para o mesmo telefone; respeita o
-// pedido de não contato do cadastro do CRM. Cada envio é gravado em mensagens_whatsapp (aparece na seção Portal e
-// os tiques vêm pelo webhook).
+// Regras do trabalhador (ajuste do dono, 30/11/2026: "a quantidade não pode cair, são todos alunos"): envia entre 8h e
+// 20h de Brasília no ritmo do disparo (padrão 60/min). Só três coisas param: (1) o limite de pessoas diferentes em 24 h
+// do número (limite da Meta − reserva, contando campanhas e tudo mais): o que passar fica para depois, tenta de novo a
+// cada 1 h; (2) qualidade VERMELHA: para até alguém retomar e avisa o administrador; (3) o botão Pausar/Cancelar.
+// Qualidade amarela e taxa de erro NÃO param. Erro da conta na Meta (pagamento, velocidade, número fora do ar) devolve o
+// item à fila e tenta de novo em 5-30 min, sem perder ninguém. Nunca manda o aviso do mesmo mês duas vezes para o mesmo
+// telefone; pula quem pediu para não receber (lista portal_nao_contatar, gravada pelo webhook quando o aluno responde
+// "sair", "parar", "não quero receber"...) e quem tem "Não Contatar" no cadastro do CRM. Cada envio é gravado em
+// mensagens_whatsapp (aparece na seção Portal e os tiques vêm pelo webhook).
 //
 // Acesso: token interno (x-funil-token: cron/SQL) ou administrador do CRM com a senha (usuario + senhaHash, como
 // whatsapp-modelos). Deploy: npx supabase functions deploy portal-disparo --no-verify-jwt --yes
@@ -35,15 +38,11 @@ import { montarNumeroE164 } from "../_shared/telefone.ts";
 const GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
 const NOME_ENVIO = "Disparo do Portal";
 const CUSTO_POR_MENSAGEM = 0.035; // estimativa (R$) da mensagem de utilidade
-const LIMITE_FALHAS = 0.2;
-const AMOSTRA_FALHAS = 100;
-const MIN_AMOSTRA_FALHAS = 20;
 const HORA_INICIO = 8;
 const HORA_FIM = 20;
 // Erros da Meta que valem para a conta inteira (não para um telefone): param o disparo e o item volta à fila.
 const ERROS_DA_CONTA = new Set([131042, 130429, 131048, 131031, 368, 190, 132001, 132015, 132016, 133010]);
-// Destes, só o excesso de velocidade (130429) volta sozinho (em 5 min); os outros esperam alguém conferir.
-const ERROS_PASSAGEIROS = new Set([130429]);
+
 
 function json(body: unknown, status = 200) {
     return new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
@@ -126,7 +125,31 @@ async function saudeDoNumero(reserva: number): Promise<Saude> {
     return { qualidade: qualidade.toUpperCase(), status: status.toUpperCase(), tier, limite, usados24h, reserva, vagas: Math.max(0, limite - reserva - usados24h), fonte };
 }
 
-const qualidadeVermelha = (s: Saude) => ["RED", "LOW"].includes(s.qualidade) || (!!s.status && s.status !== "CONNECTED");
+const qualidadeVermelha = (s: Saude) => ["RED", "LOW"].includes(s.qualidade);
+const numeroForaDoAr = (s: Saude) => !!s.status && s.status !== "CONNECTED";
+
+/** Aviso ao administrador (mesmo caminho do portal-responder: lembrete-scraper e CallMeBot, se configurado). */
+async function avisarAdmin(texto: string): Promise<void> {
+    await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/lembrete-scraper`, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}` },
+        body: JSON.stringify({ texto }),
+    }).then((r) => r.body?.cancel()).catch(() => {});
+    const fone = Deno.env.get("CALLMEBOT_PHONE"), chave = Deno.env.get("CALLMEBOT_APIKEY");
+    if (fone && chave) {
+        await fetch(`https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(fone)}&text=${encodeURIComponent(texto)}&apikey=${encodeURIComponent(chave)}`,
+            { signal: AbortSignal.timeout(10000) }).then((r) => r.body?.cancel()).catch(() => {});
+    }
+}
+
+/** Chaves que pediram para não receber mais mensagens do Portal (portal_nao_contatar). */
+async function chavesSemContato(chaves: string[]): Promise<Set<string>> {
+    const fora = new Set<string>();
+    for (let i = 0; i < chaves.length; i += 300) {
+        const { data } = await supabaseAdmin.from("portal_nao_contatar").select("chave").in("chave", chaves.slice(i, i + 300));
+        for (const x of data || []) fora.add(x.chave);
+    }
+    return fora;
+}
 
 /* DISPARO */
 
@@ -164,6 +187,8 @@ async function preparar(corpo: any, autor: string) {
         for (const x of data || []) jaRecebeu.add(`${x.chave}|${x.mes}`);
     }
 
+    const pediuParaSair = await chavesSemContato(chaves);
+
     const { data: disparo, error } = await supabaseAdmin.from("portal_disparos").insert({
         criado_por: autor, filiais, total: lista.length, excluidos: r.excluidos ?? null, por_filial: r.porFilial ?? null,
         ritmo_por_minuto: Math.min(120, Math.max(1, Number(corpo.ritmo) || 60)),
@@ -171,10 +196,11 @@ async function preparar(corpo: any, autor: string) {
     if (error) return { ok: false, erro: error.message };
     const itens = lista.map((d) => {
         const repetido = jaRecebeu.has(`${d.chave}|${d.mes}`);
+        const saiu = pediuParaSair.has(d.chave);
         return {
             disparo_id: disparo.id, chave: d.chave, telefone: d.telefone, nome: d.primeiroNome, mes: d.mes, filial: d.filial,
-            filial_nome: d.filialNome, matricula: d.matricula, status: repetido ? "pulado" : "fila",
-            erro: repetido ? "já recebeu o aviso deste mês" : null,
+            filial_nome: d.filialNome, matricula: d.matricula, status: repetido || saiu ? "pulado" : "fila",
+            erro: saiu ? "pediu para não receber mensagens" : repetido ? "já recebeu o aviso deste mês" : null,
         };
     });
     for (let i = 0; i < itens.length; i += 500) {
@@ -186,7 +212,9 @@ async function preparar(corpo: any, autor: string) {
     const porMes: Record<string, number> = {};
     for (const d of itens) if (d.status === "fila") porMes[d.mes] = (porMes[d.mes] || 0) + 1;
     return {
-        ok: true, disparoId: disparo.id, total: itens.length, naFila, jaRecebeu: itens.length - naFila,
+        ok: true, disparoId: disparo.id, total: itens.length, naFila,
+        pediramParaSair: itens.filter((d) => d.erro === "pediu para não receber mensagens").length,
+        jaRecebeu: itens.filter((d) => d.erro === "já recebeu o aviso deste mês").length,
         excluidos: r.excluidos, porFilial: r.porFilial, foraDoEscopo: r.foraDoEscopo, porMes,
         custoEstimado: reais(naFila * CUSTO_POR_MENSAGEM),
         amostra: itens.filter((d) => d.status === "fila").slice(0, 5).map((d) => ({ nome: d.nome, mes: d.mes, escola: d.filial_nome, texto: textoDoModelo(d.nome, d.mes, d.filial_nome) })),
@@ -279,22 +307,6 @@ async function enviarItem(item: Item): Promise<Resultado> {
     return { ok: true, wamid };
 }
 
-/** Falhas entre as últimas mensagens deste tipo de disparo (síncronas e as que a Meta recusou depois, pelo webhook). */
-async function taxaDeFalhas(): Promise<{ taxa: number; amostra: number }> {
-    const { data } = await supabaseAdmin.from("portal_disparo_itens").select("status, wa_message_id")
-        .in("status", ["enviado", "falhou"]).not("enviado_em", "is", null).order("enviado_em", { ascending: false }).limit(AMOSTRA_FALHAS);
-    const lista = data || [];
-    if (!lista.length) return { taxa: 0, amostra: 0 };
-    const ids = lista.map((x) => x.wa_message_id).filter(Boolean);
-    const falhouDepois = new Set<string>();
-    if (ids.length) {
-        const { data: msgs } = await supabaseAdmin.from(NOME_TABELA_MENSAGENS).select("wa_message_id, wa_status").in("wa_message_id", ids);
-        for (const m of msgs || []) if (m.wa_status === "falhou") falhouDepois.add(m.wa_message_id);
-    }
-    const falhas = lista.filter((x) => x.status === "falhou" || falhouDepois.has(x.wa_message_id)).length;
-    return { taxa: falhas / lista.length, amostra: lista.length };
-}
-
 async function pausarAuto(id: number, motivo: string, retomarEm: string | null) {
     await atualizarDisparo(id, { status: "pausado", motivo, retomar_em: retomarEm, trabalhando_ate: null }, true);
     return { disparoId: id, pausado: motivo, retomarEm };
@@ -338,16 +350,18 @@ async function trabalharDisparo(d: any, simular: boolean) {
         }
         const saude = await saudeDoNumero(Number(d.reserva_limite ?? 10));
         if (qualidadeVermelha(saude)) {
-            if (simular) avisos.push(`qualidade ${saude.qualidade}/${saude.status}: o envio real pararia`);
-            else return await pausarAuto(id, `Parado: qualidade do número ${saude.qualidade || "?"} / ${saude.status || "?"}. Confira a conta na Meta antes de continuar.`, null);
+            if (simular) avisos.push(`qualidade ${saude.qualidade}: o envio real pararia e avisaria o administrador`);
+            else {
+                await avisarAdmin(`ATENÇÃO: disparo do aviso do Portal #${id} PARADO. A qualidade do WhatsApp da agência ficou VERMELHA na Meta. Confira a conta antes de retomar (CRM > WhatsApp > Portal > Aviso de pagamento).`);
+                return await pausarAuto(id, "Parado: qualidade do número VERMELHA na Meta. Confira a conta e clique em Retomar.", null);
+            }
         }
-        const falhas = await taxaDeFalhas();
-        if (falhas.amostra >= MIN_AMOSTRA_FALHAS && falhas.taxa > LIMITE_FALHAS) {
-            if (simular) avisos.push(`falhas ${Math.round(falhas.taxa * 100)}%: o envio real pararia`);
-            else return await pausarAuto(id, `Parado: ${Math.round(falhas.taxa * 100)}% de falhas nas últimas ${falhas.amostra} mensagens. Veja os erros antes de continuar.`, null);
+        if (numeroForaDoAr(saude)) {
+            if (simular) avisos.push(`número ${saude.status}: o envio real esperaria 30 min`);
+            else return await pausarAuto(id, `O número está ${saude.status} na Meta. Tentando de novo em 30 min.`, new Date(Date.now() + 30 * 60_000).toISOString());
         }
         if (saude.vagas <= 0 && !d.teste) {
-            const motivo = `Limite diário da Meta atingido (${saude.usados24h} pessoas nas últimas 24 h; limite ${saude.limite}, reserva ${saude.reserva}). O resto fica para depois: tenta de novo em 1 h.`;
+            const motivo = `Limite diário da Meta atingido: ${saude.usados24h} pessoas já receberam mensagem nossa nas últimas 24 h (limite ${saude.limite}, reserva ${saude.reserva}). Quem ficou na fila recebe depois, sozinho: tenta de novo a cada 1 h (em geral, no dia seguinte).`;
             if (simular) avisos.push(motivo);
             else return await pausarAuto(id, motivo, new Date(Date.now() + 3600_000).toISOString());
         }
@@ -361,14 +375,16 @@ async function trabalharDisparo(d: any, simular: boolean) {
         if (simular) {
             let pulariam = 0;
             const exemplos = [];
+            const sairam = await chavesSemContato(itens.map((x) => x.chave));
             for (const it of itens) {
+                if (sairam.has(it.chave)) { pulariam++; continue; }
                 const cad = await cadastroDoTelefone(it.chave);
                 const { count } = await supabaseAdmin.from("portal_disparo_itens").select("id", { count: "exact", head: true })
                     .eq("chave", it.chave).eq("mes", it.mes).in("status", ["enviando", "enviado"]).eq("conta_repeticao", true);
                 if (cad.naoContatar || (count || 0) > 0) { pulariam++; continue; }
                 if (exemplos.length < 3) exemplos.push({ ...corpoGraph(it), to: mascarar(it.telefone) });
             }
-            return { disparoId: id, simulado: true, avisos, saude, modelo: modelo.status, falhas, lote: itens.length, pulariam, enviaria: itens.length - pulariam, exemplos };
+            return { disparoId: id, simulado: true, avisos, saude, modelo: modelo.status, lote: itens.length, pulariam, enviaria: itens.length - pulariam, exemplos };
         }
 
         const intervalo = Math.floor(60_000 / ritmo);
@@ -389,6 +405,10 @@ async function trabalharDisparo(d: any, simular: boolean) {
                 pulados++; continue;
             }
             if (!reservado) continue;
+            if ((await chavesSemContato([it.chave])).size) {
+                await supabaseAdmin.from("portal_disparo_itens").update({ status: "pulado", erro: "pediu para não receber mensagens" }).eq("id", it.id);
+                pulados++; continue;
+            }
             const cad = await cadastroDoTelefone(it.chave);
             if (cad.naoContatar) {
                 await supabaseAdmin.from("portal_disparo_itens").update({ status: "pulado", erro: "pedido de não contato no CRM" }).eq("id", it.id);
@@ -401,9 +421,10 @@ async function trabalharDisparo(d: any, simular: boolean) {
                 enviados++;
             } else if (r.daConta) {
                 await supabaseAdmin.from("portal_disparo_itens").update({ status: "fila", erro: `${r.codigo ?? ""} ${r.mensagem}`.trim() }).eq("id", it.id);
-                const passageiro = r.codigo !== null && ERROS_PASSAGEIROS.has(r.codigo);
-                return await pausarAuto(id, `Parado pela Meta (erro ${r.codigo ?? "de rede"}: ${r.mensagem}).${passageiro ? " Tenta de novo em 5 min." : " Confira antes de continuar."}`,
-                    passageiro ? new Date(Date.now() + 5 * 60_000).toISOString() : null);
+                // Problema da conta, não da pessoa: ninguém é perdido, o item volta à fila e o disparo tenta de novo sozinho.
+                const minutos = r.codigo === 130429 ? 5 : 30;
+                return await pausarAuto(id, `A Meta recusou por um problema da conta (erro ${r.codigo ?? "de rede"}: ${r.mensagem}). Ninguém foi perdido; tenta de novo em ${minutos} min.`,
+                    new Date(Date.now() + minutos * 60_000).toISOString());
             } else {
                 await supabaseAdmin.from("portal_disparo_itens").update({ status: "falhou", erro: `${r.codigo ?? ""} ${r.mensagem}`.trim(), enviado_em: new Date().toISOString() }).eq("id", it.id);
                 falhou++;
