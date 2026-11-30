@@ -579,7 +579,9 @@ Deno.serve(async (req) => {
                 // as sugestões de IA pendentes) e NUNCA cai no casamento
                 // por telefone/lead abaixo — mesmo molde do bloco de
                 // `reaction` acima (detecta, age, `continue`).
-                if (numeroBateComAdmin(msg.from, WHATSAPP_NUMERO_ADMIN)) {
+                // Só TEXTO do admin é comando (tratarComandoAdmin ignora o resto). Toque em botão de modelo (ex.: o aviso
+                // de pagamento do Portal, 30/11/2026) segue o caminho normal, para o dono conseguir testar os botões.
+                if (msg.type === "text" && numeroBateComAdmin(msg.from, WHATSAPP_NUMERO_ADMIN)) {
                     await tratarComandoAdmin(msg);
                     continue;
                 }
