@@ -11852,3 +11852,46 @@ fila sem olhar `janela_inicio/janela_fim` e saíram entre 21h40 e 4h. `enviar()`
 janela da campanha antes de qualquer envio; fora dela, o item volta a `pendente` para o próximo início (espalhado em
 até 90 min pelo id). Nas últimas 24 h houve 35 retenções 131049 ("healthy ecosystem"), 16 números sem WhatsApp
 (131026) e 2 erros 130472 (número em experimento da Meta).
+
+## Disparo do aviso de pagamento do Portal (30/11/2026)
+
+Pedido do usuário: avisar pelo WhatsApp da agência ((62) 3190-0742) os alunos das 14 escolas da cobrança pela Cora
+que a contribuição já pode ser paga pelo Portal, com o modelo `portal_contribuicao_disponivel` (UTILITY; {{1}} primeiro
+nome, {{2}} mês, {{3}} escola). **O usuário aperta o botão ele mesmo**; nada foi enviado a aluno.
+- **Lista vem do Portal:** `GET /api/crm/destinatarios?filiais=BSB,GYN,...[&mesesMax=12]` (token `x-portal-crm-token`,
+  `destinatariosDoAviso()` em `src/lib/crm-integracao.ts` do Portal). Ativos (`mercurioAtivo`) das escolas pedidas
+  dentro do escopo, celular válido (mesma regra de `montarNumeroE164`), composição > 0, Pix da Cora liberado; fora:
+  isentos, negociando, Pix Automático ativo, em dia, mês em aberto há mais de 12 meses (fichas antigas esquecidas, ex.
+  2013 — conferir no Mercúrio) e telefone repetido (entra 1 vez, primeiro por nome). O mês é o MESMO que o botão
+  "Receber código Pix" cobra (`oldestOpenContribution` ou o mês atual se ainda não pago/isento). Nome da escola na
+  mensagem por sigla (`NOME_NA_MENSAGEM`).
+- **`migracao_portal_disparo.sql` (JÁ RODADA):** `portal_disparos` (leitura pública, sem dado pessoal; status
+  preparado|enviando|pausado|concluido|cancelado; `ritmo_por_minuto` 60, `reserva_limite` 10, `motivo`, `retomar_em`,
+  `trabalhando_ate`, `excluidos`, `por_filial`, `teste`), `portal_disparo_itens` (SEM policy; status
+  fila|enviando|enviado|falhou|pulado; índice único parcial `ux_portal_aviso_chave_mes` = ninguém recebe o aviso do mesmo
+  mês duas vezes, nem em disparos diferentes; `conta_repeticao=false` só no teste do admin), rpcs
+  `portal_disparo_progresso(id)` (números; entregues/lidos pelo `wa_status` do webhook), `portal_disparo_iniciadas_24h`
+  (pessoas diferentes com modelo nas últimas 24 h, mesma conta do `campanha-whatsapp`), `executar_portal_disparo(jsonb)`
+  (Vault) e cron `portal-disparo` a cada minuto (só chama com disparo enviando ou pausa automática vencida).
+- **Edge `portal-disparo`** (`--no-verify-jwt`; token interno OU admin + senha como `whatsapp-modelos`): `estado`,
+  `preparar {filiais}`, `iniciar` (RECUSA se o modelo não estiver APPROVED), `pausar`, `cancelar`, `trabalhar
+  {simular?}`, `teste_admin {enviar?}`. Trabalhador: 8h–20h Brasília (fora disso pausa e volta às 8h); limite da Meta
+  (Graph `messaging_limit_tier`/`whatsapp_business_manager_messaging_limit`) − reserva − usados em 24 h (campanhas
+  incluídas) → pausa e tenta de novo em 1 h; modelo não aprovado → tenta em 30 min; qualidade RED/LOW ou número não
+  CONNECTED, ou > 20% de falhas nas últimas 100 (mín. 20) → para até alguém retomar; erro da conta (131042, 131048,
+  368...) para; 130429 volta em 5 min. Envia direto na Graph pelo número da agência (`PHONE_ID_PADRAO`; o modelo só existe
+  na WABA da agência), grava em `mensagens_whatsapp` como "Disparo do Portal" (cadastro/filial da última mensagem do
+  telefone, como o `whatsapp-send`), pula quem tem "Não Contatar" no CRM. O CRM não tem chave global de pausa do
+  WhatsApp (a de 30/10 só desligava crons); para parar tudo: botão Pausar ou `update portal_disparos set
+  status='pausado', retomar_em=null where status='enviando'`.
+- **Tela:** seção Portal do WhatsApp > botão "Aviso de pagamento" (`js/whatsapp-portal.js`, modal
+  `#modalDisparoPortal`): senha, estado do modelo/limite/qualidade/vagas, escolas, "Preparar a lista" (recebem/ativos por
+  escola, excluídos por motivo, meses, 5 mensagens de exemplo), confirmação "Enviar para N pessoas? Custo estimado R$ X"
+  (R$ 0,035/mensagem) com caixa "Conferi a lista", progresso (fila/enviados/entregues/lidos/falhas/pulados, a cada 5 s),
+  Pausar/Retomar/Cancelar o resto e histórico.
+- **Testado em 30/11:** preparar das 14 escolas (541 na fila, disparo 1, cancelado depois); trabalhador simulado (60 do
+  1º lote, 0 pulados, nada mudou no banco); iniciar/pausar/cancelar num disparo vazio (2); prévia do `teste_admin` sem
+  enviar; tela carregada localmente com dados fictícios. Modelo ainda PENDING: nenhum envio real, nem ao admin.
+- **Atenção à capacidade:** número no TIER_250 e as campanhas usam até 240/dia; o disparo e as campanhas disputam a mesma
+  vaga de 24 h (as campanhas também contam o que o disparo mandou). Para o aviso sair em 2–3 dias, baixar
+  `campanha_parametros.teto_diario` enquanto ele roda, ou disparar cedo (8h, antes do planejamento das 08:25).

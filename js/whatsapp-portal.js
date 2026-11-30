@@ -180,7 +180,10 @@ async function renderizarConversasPortal(filtro, versao) {
 
     let html = `<div class="wpp-portal-topo">
         <span>${filtradas.length} conversa(s) · ${Number(totalAlunos || 0).toLocaleString('pt-BR')} alunos no Portal</span>
-        <button type="button" class="btn-toggle" onclick="sincronizarAlunosPortalWpp(this)" title="Busca de novo a lista de alunos no Portal do Aluno (também roda sozinho todo dia às 6h)"><i class="fa-solid fa-rotate"></i> Atualizar alunos</button>
+        <span style="display:flex; gap:4px;">
+            <button type="button" class="btn-toggle" onclick="abrirDisparoPortal()" title="Disparo do aviso de pagamento (modelo do Portal) para os alunos das escolas"><i class="fa-solid fa-paper-plane"></i> Aviso de pagamento</button>
+            <button type="button" class="btn-toggle" onclick="sincronizarAlunosPortalWpp(this)" title="Busca de novo a lista de alunos no Portal do Aluno (também roda sozinho todo dia às 6h)"><i class="fa-solid fa-rotate"></i> Atualizar alunos</button>
+        </span>
     </div>`;
     html += filtradas.map(htmlConversaPortal).join('');
     if (novos.length) {
@@ -283,3 +286,222 @@ async function abrirConversaPortal(chave) {
 }
 
 document.addEventListener('DOMContentLoaded', () => setTimeout(atualizarSecoesWpp, 500));
+
+// ==========================================================
+// Disparo do aviso de pagamento (30/11/2026). Edge Function portal-disparo (admin + senha): "estado" (modelo na
+// Meta, limite/qualidade do número), "preparar" (lista vinda do Portal, sem enviar), "iniciar" (só com o modelo
+// APROVADO), "pausar", "cancelar". O envio é feito pelo trabalhador (cron a cada minuto) no ritmo do disparo,
+// das 8h às 20h, parando sozinho no limite diário da Meta, em qualidade vermelha ou com mais de 20% de falhas.
+// Progresso pela rpc portal_disparo_progresso (só números) a cada 5 s enquanto o painel está aberto.
+// ==========================================================
+
+// Escolas da cobrança pelo Portal (escopo de configCobranca() no Portal, src/lib/spread.ts).
+const ESCOLAS_DISPARO_PORTAL = [
+    ['BSB', 'Brasília'], ['ACL', 'Águas Claras'], ['APS', 'Anápolis'], ['BGA', 'Barra do Garças'], ['CAT', 'Catalão'],
+    ['GYN', 'Goiânia Universitário'], ['JAM', 'Goiânia Jardim América'], ['STO', 'Goiânia Setor Oeste'],
+    ['GAR', 'Goiânia Garavelo'], ['GY2', 'Goiânia II'], ['ELD', 'Goiânia Eldorado'], ['PER', 'Goiânia Cidade Jardim'],
+    ['ALT', 'Alto da Glória'], ['RVD', 'Rio Verde'],
+];
+const ROTULO_EXCLUIDO_PORTAL = {
+    emDia: 'Em dia (nada a pagar)', semWhatsapp: 'Sem celular válido', isentos: 'Isentos', semComposicao: 'Sem valor de contribuição',
+    telefoneDuplicado: 'Telefone repetido (vai 1 vez)', negociando: 'Em negociação', pixAutomatico: 'Com Pix Automático',
+    semPix: 'Escola sem Pix liberado', mesAntigo: 'Mês em aberto há mais de 12 meses (conferir a ficha)',
+};
+const ROTULO_STATUS_DISPARO = { preparado: 'Preparado', enviando: 'Enviando', pausado: 'Pausado', concluido: 'Concluído', cancelado: 'Cancelado' };
+let disparoPortalSenhaHash = null;
+let disparoPortalEstado = null;
+let disparoPortalPreparado = null;
+let disparoPortalAcompanhado = null;
+let disparoPortalTimer = null;
+
+async function chamarDisparoPortal(corpo) {
+    const usuario = typeof usuarioLogado === 'function' ? usuarioLogado() : null;
+    if (!usuario || !usuario.ehAdmin) { avisar('Só administrador mexe no disparo do Portal.'); return null; }
+    if (!disparoPortalSenhaHash) {
+        const campo = document.getElementById('disparoPortalSenha');
+        const senha = (campo?.value || '').trim();
+        if (!senha) { avisar('Digite a sua senha do CRM no campo "Senha".'); campo?.focus(); return null; }
+        disparoPortalSenhaHash = await calcularHashSenha(senha);
+        campo.value = '';
+    }
+    const { data, error } = await window.supabaseClient.functions.invoke('portal-disparo', {
+        body: { ...corpo, usuario: usuario.nome, senhaHash: disparoPortalSenhaHash },
+    });
+    if (error) {
+        let detalhe = error.message;
+        try { const j = await error.context?.json(); if (j?.erro) detalhe = j.erro; } catch (_) { /* sem corpo */ }
+        if (/senha/i.test(detalhe)) disparoPortalSenhaHash = null;
+        return { ok: false, erro: detalhe };
+    }
+    return data || { ok: false, erro: 'Sem resposta do servidor.' };
+}
+
+function abrirDisparoPortal() {
+    if (!usuarioEhAdminPortal()) { avisar('Só administrador mexe no disparo do Portal.'); return; }
+    document.getElementById('modalDisparoPortal').classList.add('open');
+    document.getElementById('overlayModalDisparoPortal').classList.add('active');
+    const escolas = document.getElementById('disparoPortalEscolas');
+    if (!escolas.dataset.montado) {
+        escolas.innerHTML = `<label class="disparo-portal-escola todas"><input type="checkbox" checked onchange="document.querySelectorAll('#disparoPortalEscolas input[data-sigla]').forEach(c => c.checked = this.checked)"> <strong>Todas</strong></label>` +
+            ESCOLAS_DISPARO_PORTAL.map(([s, n]) => `<label class="disparo-portal-escola"><input type="checkbox" data-sigla="${s}" checked> ${escapeHTML(n)} <span class="disparo-portal-n" id="disparoPortalN_${s}"></span></label>`).join('');
+        escolas.dataset.montado = '1';
+    }
+    if (disparoPortalSenhaHash) carregarEstadoDisparoPortal();
+    else document.getElementById('disparoPortalEstado').innerHTML = '<p class="filial-campo-ajuda">Digite a senha e clique em "Consultar" para ver o modelo na Meta e o limite do número.</p>';
+    carregarHistoricoDisparoPortal();
+    if (!disparoPortalTimer) disparoPortalTimer = setInterval(atualizarProgressoDisparoPortal, 5000);
+}
+
+function fecharDisparoPortal() {
+    document.getElementById('modalDisparoPortal').classList.remove('open');
+    document.getElementById('overlayModalDisparoPortal').classList.remove('active');
+    if (disparoPortalTimer) { clearInterval(disparoPortalTimer); disparoPortalTimer = null; }
+}
+
+async function carregarEstadoDisparoPortal() {
+    const caixa = document.getElementById('disparoPortalEstado');
+    caixa.innerHTML = '<p class="filial-campo-ajuda">Consultando a Meta...</p>';
+    const r = await chamarDisparoPortal({ acao: 'estado' });
+    if (!r) { caixa.innerHTML = ''; return; }
+    if (!r.ok) { caixa.innerHTML = `<p class="wpp-oficial-aviso" role="alert">${escapeHTML(r.erro)}</p>`; return; }
+    disparoPortalEstado = r;
+    const s = r.saude || {};
+    const aprovado = r.modelo === 'APPROVED';
+    const qualidade = { GREEN: 'verde', YELLOW: 'amarela', RED: 'vermelha' }[s.qualidade] || (s.qualidade || '?');
+    caixa.innerHTML = `
+        <div class="disparo-portal-chips">
+            <span class="filial-chip ${aprovado ? 'filial-chip-ok' : 'filial-chip-alerta'}">Modelo: ${aprovado ? 'aprovado' : escapeHTML(r.modelo === 'PENDING' ? 'em análise na Meta' : r.modelo)}</span>
+            <span class="filial-chip ${s.qualidade === 'GREEN' ? 'filial-chip-ok' : 'filial-chip-alerta'}">Qualidade do número: ${escapeHTML(qualidade)}</span>
+            <span class="filial-chip">Limite da Meta: ${Number(s.limite || 0)} pessoas/24 h</span>
+            <span class="filial-chip">Já usadas nas últimas 24 h: ${Number(s.usados24h || 0)}</span>
+            <span class="filial-chip ${s.vagas > 0 ? 'filial-chip-ok' : 'filial-chip-alerta'}">Vagas agora: ${Number(s.vagas || 0)}</span>
+        </div>
+        <p class="filial-campo-ajuda">Envio das ${escapeHTML(r.horario)}. O limite conta todas as mensagens que iniciam conversa (campanhas inclusive); o que não couber hoje sai sozinho quando abrir vaga. ${aprovado ? '' : '<strong>Enquanto o modelo não for aprovado, dá para preparar e conferir a lista, mas não para enviar.</strong>'}</p>`;
+    if (disparoPortalPreparado) renderizarPreviaDisparoPortal();
+}
+
+async function prepararDisparoPortal() {
+    const filiais = [...document.querySelectorAll('#disparoPortalEscolas input[data-sigla]:checked')].map(c => c.dataset.sigla);
+    if (!filiais.length) { avisar('Escolha ao menos uma escola.'); return; }
+    const botao = document.getElementById('disparoPortalPrepararBtn');
+    const previa = document.getElementById('disparoPortalPrevia');
+    botao.disabled = true;
+    previa.innerHTML = '<p class="filial-campo-ajuda">Buscando a lista no Portal (pode levar até 1 minuto)...</p>';
+    const r = await chamarDisparoPortal({ acao: 'preparar', filiais });
+    botao.disabled = false;
+    if (!r) { previa.innerHTML = ''; return; }
+    if (!r.ok) { previa.innerHTML = `<p class="wpp-oficial-aviso" role="alert">${escapeHTML(r.erro)}</p>`; return; }
+    disparoPortalPreparado = r;
+    if (!disparoPortalEstado) await carregarEstadoDisparoPortal();
+    renderizarPreviaDisparoPortal();
+    carregarHistoricoDisparoPortal();
+}
+
+function renderizarPreviaDisparoPortal() {
+    const r = disparoPortalPreparado;
+    const previa = document.getElementById('disparoPortalPrevia');
+    if (!r) { previa.innerHTML = ''; return; }
+    ESCOLAS_DISPARO_PORTAL.forEach(([s]) => {
+        const el = document.getElementById('disparoPortalN_' + s);
+        const p = r.porFilial?.[s];
+        if (el) el.textContent = p ? `${p.elegiveis} de ${p.ativos}` : '';
+    });
+    const excl = Object.entries(r.excluidos || {}).filter(([, n]) => n > 0)
+        .map(([k, n]) => `<li>${escapeHTML(ROTULO_EXCLUIDO_PORTAL[k] || k)}: <strong>${Number(n)}</strong></li>`).join('');
+    const meses = Object.entries(r.porMes || {}).sort((a, b) => b[1] - a[1]).map(([m, n]) => `${escapeHTML(m)}: ${n}`).join(' · ');
+    const amostra = (r.amostra || []).map(a => `<li>${escapeHTML(a.texto)}</li>`).join('');
+    const aprovado = disparoPortalEstado?.modelo === 'APPROVED';
+    const vagas = Number(disparoPortalEstado?.saude?.vagas ?? 0);
+    previa.innerHTML = `
+        <h4 class="filial-grupo">2. Conferir</h4>
+        <p style="font-size:13px;"><strong>${Number(r.naFila)}</strong> pessoa(s) vão receber o aviso${r.jaRecebeu ? ` (${r.jaRecebeu} já receberam o aviso do mesmo mês e ficam de fora)` : ''}. Ao lado de cada escola: quantos recebem, de quantos ativos.</p>
+        ${meses ? `<p class="filial-campo-ajuda">Mês no aviso: ${meses}</p>` : ''}
+        ${excl ? `<details><summary style="font-size:12px;">Quem ficou de fora e por quê</summary><ul class="disparo-portal-lista">${excl}</ul></details>` : ''}
+        ${amostra ? `<details open><summary style="font-size:12px;">Como a mensagem chega (5 primeiras)</summary><ul class="disparo-portal-lista">${amostra}</ul></details>` : ''}
+        <h4 class="filial-grupo">3. Enviar</h4>
+        <div class="disparo-portal-confirmar">
+            <p>Enviar para <strong>${Number(r.naFila)} pessoas</strong>? Custo estimado <strong>${escapeHTML(r.custoEstimado)}</strong> (R$ 0,035 por mensagem de utilidade).</p>
+            ${vagas < r.naFila ? `<p class="filial-campo-ajuda">Agora cabem cerca de ${vagas} no limite da Meta; o resto sai sozinho conforme abrir vaga.</p>` : ''}
+            ${aprovado ? '' : '<p class="wpp-oficial-aviso">O modelo ainda não foi aprovado pela Meta. O botão libera quando for aprovado (clique em "Consultar" de novo).</p>'}
+            <label style="font-size:12px; display:flex; gap:6px; align-items:center; margin:6px 0;"><input type="checkbox" id="disparoPortalCiente" ${aprovado && r.naFila ? '' : 'disabled'}> Conferi a lista e quero enviar agora.</label>
+            <button class="btn-primary disparo-portal-enviar" ${aprovado && r.naFila ? '' : 'disabled'} onclick="iniciarDisparoPortal(${Number(r.disparoId)})"><i class="fa-solid fa-paper-plane"></i> Enviar para ${Number(r.naFila)} pessoas</button>
+            <button class="btn-secondary" onclick="acaoDisparoPortal('cancelar', ${Number(r.disparoId)})">Descartar esta lista</button>
+        </div>`;
+}
+
+async function iniciarDisparoPortal(id) {
+    if (!document.getElementById('disparoPortalCiente')?.checked) { avisar('Marque "Conferi a lista e quero enviar agora".'); return; }
+    const r = await chamarDisparoPortal({ acao: 'iniciar', disparoId: id });
+    if (!r) return;
+    if (!r.ok) { avisar(r.erro); return; }
+    avisar('Disparo iniciado. Acompanhe o progresso abaixo.');
+    disparoPortalPreparado = null;
+    document.getElementById('disparoPortalPrevia').innerHTML = '';
+    disparoPortalAcompanhado = id;
+    carregarHistoricoDisparoPortal();
+}
+
+async function acaoDisparoPortal(acao, id) {
+    const r = await chamarDisparoPortal({ acao, disparoId: id });
+    if (!r) return;
+    if (!r.ok) { avisar(r.erro); return; }
+    avisar(acao === 'pausar' ? 'Disparo pausado.' : acao === 'cancelar' ? 'Disparo cancelado.' : 'Disparo retomado.');
+    if (acao === 'cancelar' && disparoPortalPreparado?.disparoId === id) { disparoPortalPreparado = null; document.getElementById('disparoPortalPrevia').innerHTML = ''; }
+    carregarHistoricoDisparoPortal();
+}
+
+async function carregarHistoricoDisparoPortal() {
+    const caixa = document.getElementById('disparoPortalHistorico');
+    if (!caixa) return;
+    const { data, error } = await window.supabaseClient.from('portal_disparos')
+        .select('id, criado_em, criado_por, filiais, status, total, enviados, falhas, pulados, motivo, retomar_em, teste')
+        .order('id', { ascending: false }).limit(15);
+    if (error) { caixa.innerHTML = `<p class="wpp-oficial-aviso">Não foi possível carregar o histórico: ${escapeHTML(error.message)}</p>`; return; }
+    const lista = data || [];
+    const ativo = lista.find(d => d.status === 'enviando' || d.status === 'pausado');
+    if (!disparoPortalAcompanhado && ativo) disparoPortalAcompanhado = ativo.id;
+    caixa.innerHTML = lista.length ? `<table class="disparo-portal-tabela"><thead><tr><th>#</th><th>Quando</th><th>Escolas</th><th>Situação</th><th>Total</th><th>Enviados</th><th>Falhas</th><th></th></tr></thead><tbody>${lista.map(d => `
+        <tr>
+            <td>${d.id}${d.teste ? ' (teste)' : ''}</td>
+            <td>${escapeHTML(new Date(d.criado_em).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}<br><small>${escapeHTML(d.criado_por || '')}</small></td>
+            <td><small>${escapeHTML((d.filiais || []).length === ESCOLAS_DISPARO_PORTAL.length ? 'todas' : (d.filiais || []).join(', '))}</small></td>
+            <td title="${escapeHTML(d.motivo || '')}">${escapeHTML(ROTULO_STATUS_DISPARO[d.status] || d.status)}${d.motivo && d.status !== 'concluido' ? `<br><small>${escapeHTML(String(d.motivo).slice(0, 90))}</small>` : ''}</td>
+            <td>${d.total}</td><td>${d.enviados}</td><td>${d.falhas}</td>
+            <td><button class="btn-secondary-mini" onclick="disparoPortalAcompanhado=${d.id}; atualizarProgressoDisparoPortal()">Ver</button></td>
+        </tr>`).join('')}</tbody></table>` : '<p class="filial-campo-ajuda">Nenhum disparo ainda.</p>';
+    atualizarProgressoDisparoPortal();
+}
+
+async function atualizarProgressoDisparoPortal() {
+    const caixa = document.getElementById('disparoPortalProgresso');
+    if (!caixa || !disparoPortalAcompanhado) { if (caixa) caixa.innerHTML = ''; return; }
+    const id = disparoPortalAcompanhado;
+    const [{ data: d }, { data: p }] = await Promise.all([
+        window.supabaseClient.from('portal_disparos').select('id, status, motivo, retomar_em, total, ritmo_por_minuto').eq('id', id).maybeSingle(),
+        window.supabaseClient.rpc('portal_disparo_progresso', { p_id: id }),
+    ]);
+    if (!d || id !== disparoPortalAcompanhado) return;
+    const pr = p || {};
+    const total = Number(pr.total || d.total || 0);
+    const feitos = Number(pr.enviados || 0) + Number(pr.falhas || 0) + Number(pr.pulados || 0);
+    const pct = total ? Math.round(100 * feitos / total) : 0;
+    const retomar = d.retomar_em && d.status === 'pausado' ? ` Próxima tentativa: ${new Date(d.retomar_em).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}.` : '';
+    caixa.innerHTML = `
+        <div class="disparo-portal-progresso">
+            <div><strong>Disparo #${d.id}</strong> · ${escapeHTML(ROTULO_STATUS_DISPARO[d.status] || d.status)} · ${Number(d.ritmo_por_minuto)}/min${d.motivo && d.status !== 'enviando' ? `<br><small>${escapeHTML(d.motivo)}${escapeHTML(retomar)}</small>` : ''}</div>
+            <div class="disparo-portal-barra" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Progresso do disparo"><span style="width:${pct}%"></span></div>
+            <div class="disparo-portal-chips">
+                <span class="filial-chip">Na fila: ${Number(pr.fila || 0)}</span>
+                <span class="filial-chip filial-chip-ok">Enviados: ${Number(pr.enviados || 0)}</span>
+                <span class="filial-chip">Entregues: ${Number(pr.entregues || 0)}</span>
+                <span class="filial-chip">Lidos: ${Number(pr.lidos || 0)}</span>
+                <span class="filial-chip ${pr.falhas ? 'filial-chip-alerta' : ''}">Falhas: ${Number(pr.falhas || 0)}</span>
+                <span class="filial-chip">Pulados: ${Number(pr.pulados || 0)}</span>
+            </div>
+            <div style="margin-top:6px; display:flex; gap:6px;">
+                ${d.status === 'enviando' ? `<button class="btn-secondary" onclick="acaoDisparoPortal('pausar', ${d.id})"><i class="fa-solid fa-pause"></i> Pausar</button>` : ''}
+                ${d.status === 'pausado' ? `<button class="btn-primary" onclick="acaoDisparoPortal('iniciar', ${d.id})"><i class="fa-solid fa-play"></i> Retomar</button>` : ''}
+                ${['enviando', 'pausado'].includes(d.status) ? `<button class="btn-secondary" onclick="acaoDisparoPortal('cancelar', ${d.id})"><i class="fa-solid fa-ban"></i> Cancelar o resto</button>` : ''}
+            </div>
+        </div>`;
+}

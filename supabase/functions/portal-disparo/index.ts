@@ -1,0 +1,488 @@
+// Edge Function: portal-disparo — aviso de pagamento do Portal do Aluno pelo WhatsApp (30/11/2026).
+//
+// Envia o modelo portal_contribuicao_disponivel ("Olá, {{1}}! Sua contribuição de {{2}} na Nova Acrópole {{3}} já
+// pode ser paga pelo Portal do Aluno, por Pix. Toque em um dos botões abaixo.") aos alunos ativos das escolas da
+// cobrança pela Cora. {{2}} é o mês que o botão "Receber código Pix" cobra (o mais antigo em aberto, calculado pelo
+// Portal). As respostas pelos botões são tratadas pelo portal-responder.
+//
+// Ações (corpo JSON, campo "acao"):
+//   estado                 modelo na Meta (APPROVED/PENDING), limite/qualidade do número e vagas nas últimas 24 h.
+//   preparar {filiais[], mesesMax?}  busca /api/crm/destinatarios no Portal, cria o disparo + itens (status
+//                          preparado) e devolve contagens e as 5 primeiras linhas (só primeiro nome, mês e escola).
+//   iniciar {disparoId}    preparado/pausado -> enviando e chama o trabalhador na hora.
+//   pausar / cancelar {disparoId}
+//   trabalhar {simular?, disparoId?}  o trabalhador (cron a cada minuto). Com simular=true monta tudo e não envia
+//                          nem muda nada (devolve os 3 primeiros envios com telefone mascarado).
+//   teste_admin {enviar?}  um disparo só com o WhatsApp do administrador (WHATSAPP_NUMERO_ADMIN), com o nome/mês/
+//                          escola dele no Portal. Envia de verdade só com enviar=true e o modelo APROVADO.
+//
+// Regras do trabalhador: envia entre 8h e 20h de Brasília; ritmo do disparo (padrão 60/min); para no limite de
+// pessoas diferentes em 24 h do número (limite da Meta − reserva, contando campanhas e tudo mais) e volta sozinho
+// 1 h depois; para (até alguém iniciar de novo) se a qualidade ficar vermelha, o número desconectar, ou mais de 20%
+// das últimas 100 mensagens falharem; nunca manda o aviso do mesmo mês duas vezes para o mesmo telefone; respeita o
+// pedido de não contato do cadastro do CRM. Cada envio é gravado em mensagens_whatsapp (aparece na seção Portal e
+// os tiques vêm pelo webhook).
+//
+// Acesso: token interno (x-funil-token: cron/SQL) ou administrador do CRM com a senha (usuario + senhaHash, como
+// whatsapp-modelos). Deploy: npx supabase functions deploy portal-disparo --no-verify-jwt --yes
+import { corsHeaders, handleCors } from "../_shared/cors.ts";
+import { supabaseAdmin, NOME_TABELA_LEADS, NOME_TABELA_MENSAGENS } from "../_shared/supabaseAdmin.ts";
+import { chamarPortal, chaveTelefone, MODELO_PORTAL } from "../_shared/portal.ts";
+import { GRAPH_VERSION, PHONE_ID_PADRAO, TOKEN_PADRAO } from "../_shared/whatsapp-numeros.ts";
+import { temTagNaoContatar } from "../_shared/preferencia-contato.ts";
+import { montarNumeroE164 } from "../_shared/telefone.ts";
+
+const GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
+const NOME_ENVIO = "Disparo do Portal";
+const CUSTO_POR_MENSAGEM = 0.035; // estimativa (R$) da mensagem de utilidade
+const LIMITE_FALHAS = 0.2;
+const AMOSTRA_FALHAS = 100;
+const MIN_AMOSTRA_FALHAS = 20;
+const HORA_INICIO = 8;
+const HORA_FIM = 20;
+// Erros da Meta que valem para a conta inteira (não para um telefone): param o disparo e o item volta à fila.
+const ERROS_DA_CONTA = new Set([131042, 130429, 131048, 131031, 368, 190, 132001, 132015, 132016, 133010]);
+// Destes, só o excesso de velocidade (130429) volta sozinho (em 5 min); os outros esperam alguém conferir.
+const ERROS_PASSAGEIROS = new Set([130429]);
+
+function json(body: unknown, status = 200) {
+    return new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+}
+const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const mascarar = (t: string) => t.length > 6 ? t.slice(0, 4) + "*****" + t.slice(-2) : "***";
+const reais = (v: number) => "R$ " + v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function textoDoModelo(nome: string, mes: string, escola: string) {
+    return `Olá, ${nome}! Sua contribuição de ${mes} na Nova Acrópole ${escola} já pode ser paga pelo Portal do Aluno, por Pix. Toque em um dos botões abaixo.`;
+}
+
+function horaBrasilia(d = new Date()): number {
+    return Number(new Intl.DateTimeFormat("en-GB", { timeZone: "America/Sao_Paulo", hour: "2-digit", hourCycle: "h23" }).format(d));
+}
+/** Próximo instante às HORA_INICIO de Brasília (UTC−3). */
+function proximaAbertura(): string {
+    const agora = new Date();
+    const hoje = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(agora);
+    let alvo = new Date(`${hoje}T${String(HORA_INICIO).padStart(2, "0")}:00:00-03:00`);
+    if (alvo <= agora) alvo = new Date(alvo.getTime() + 24 * 3600 * 1000);
+    return alvo.toISOString();
+}
+
+async function adminValido(usuario: unknown, senhaHash: unknown): Promise<string | null> {
+    if (typeof usuario !== "string" || typeof senhaHash !== "string" || !usuario || !/^[0-9a-f]{64}$/.test(senhaHash)) return null;
+    const { data } = await supabaseAdmin.from("usuarios_crm").select("nome")
+        .eq("nome", usuario).eq("senha_hash", senhaHash).eq("eh_admin", true).eq("ativo", true).maybeSingle();
+    return data?.nome ?? null;
+}
+
+/* META: MODELO, LIMITE E QUALIDADE */
+
+async function statusDoModelo(): Promise<{ status: string; erro?: string }> {
+    const conta = Deno.env.get("WHATSAPP_WABA_ID");
+    if (!conta) return { status: "DESCONHECIDO", erro: "WHATSAPP_WABA_ID não configurado" };
+    const r = await fetch(`${GRAPH}/${conta}/message_templates?name=${MODELO_PORTAL}&fields=name,status,language`, {
+        headers: { Authorization: `Bearer ${TOKEN_PADRAO}` },
+    }).then((x) => x.json()).catch((e) => ({ error: { message: String(e) } }));
+    if (r?.error) return { status: "DESCONHECIDO", erro: String(r.error.message) };
+    const m = (r.data || []).find((t: any) => t.name === MODELO_PORTAL && (t.language || "pt_BR") === "pt_BR") || (r.data || [])[0];
+    return { status: m?.status || "NAO_EXISTE" };
+}
+
+function limiteDoTier(tier: string | null): number {
+    const t = String(tier || "").toUpperCase();
+    if (/^\d+$/.test(t)) return Number(t);
+    if (t.includes("UNLIMITED") || t.includes("100K")) return 100000;
+    if (t.includes("10K")) return 10000;
+    if (t.includes("2K")) return 2000;
+    if (t.includes("1K")) return 1000;
+    return 250;
+}
+
+type Saude = { qualidade: string; status: string; tier: string | null; limite: number; usados24h: number; reserva: number; vagas: number; fonte: string };
+
+/** Limite e qualidade do número da agência: Graph API na hora; se falhar, a última leitura de whatsapp_saude_conta. */
+async function saudeDoNumero(reserva: number): Promise<Saude> {
+    let qualidade = "", status = "", tier: string | null = null, fonte = "graph";
+    const r = await fetch(`${GRAPH}/${PHONE_ID_PADRAO}?fields=quality_rating,status,messaging_limit_tier`, {
+        headers: { Authorization: `Bearer ${TOKEN_PADRAO}` },
+    }).then((x) => x.json()).catch(() => null);
+    if (r && !r.error) { qualidade = String(r.quality_rating || ""); status = String(r.status || ""); tier = r.messaging_limit_tier ?? null; }
+    const novo = await fetch(`${GRAPH}/${PHONE_ID_PADRAO}?fields=whatsapp_business_manager_messaging_limit`, {
+        headers: { Authorization: `Bearer ${TOKEN_PADRAO}` },
+    }).then((x) => x.json()).catch(() => null);
+    const v = novo && !novo.error ? novo.whatsapp_business_manager_messaging_limit : null;
+    if (v != null) tier = typeof v === "string" ? v : String(v?.tier ?? v?.value ?? tier);
+    if (!qualidade || !tier) {
+        const { data } = await supabaseAdmin.from("whatsapp_saude_conta").select("quality_rating, status, messaging_limit_tier")
+            .eq("phone_number_id", PHONE_ID_PADRAO).order("verificado_em", { ascending: false }).limit(1).maybeSingle();
+        qualidade ||= String(data?.quality_rating || "");
+        status ||= String(data?.status || "");
+        tier ||= data?.messaging_limit_tier ?? null;
+        fonte = "whatsapp_saude_conta";
+    }
+    const limite = limiteDoTier(tier);
+    const { data: usados } = await supabaseAdmin.rpc("portal_disparo_iniciadas_24h", { p_phone: PHONE_ID_PADRAO });
+    const usados24h = Number(usados || 0);
+    return { qualidade: qualidade.toUpperCase(), status: status.toUpperCase(), tier, limite, usados24h, reserva, vagas: Math.max(0, limite - reserva - usados24h), fonte };
+}
+
+const qualidadeVermelha = (s: Saude) => ["RED", "LOW"].includes(s.qualidade) || (!!s.status && s.status !== "CONNECTED");
+
+/* DISPARO */
+
+async function contarItens(disparoId: number) {
+    const { data } = await supabaseAdmin.rpc("portal_disparo_progresso", { p_id: disparoId });
+    return data || {};
+}
+
+/** Atualiza os números do disparo (e os campos dados). Com `soSeEnviando`, não mexe em disparo pausado/cancelado no meio. */
+async function atualizarDisparo(id: number, campos: Record<string, unknown>, soSeEnviando = false) {
+    const p = await contarItens(id);
+    let q = supabaseAdmin.from("portal_disparos").update({
+        enviados: Number(p.enviados || 0), falhas: Number(p.falhas || 0), pulados: Number(p.pulados || 0),
+        atualizado_em: new Date().toISOString(), ...campos,
+    }).eq("id", id);
+    if (soSeEnviando) q = q.eq("status", "enviando");
+    await q;
+    return p;
+}
+
+async function preparar(corpo: any, autor: string) {
+    const filiais = (Array.isArray(corpo.filiais) ? corpo.filiais : []).map((f: unknown) => String(f).trim().toUpperCase()).filter((f: string) => /^[A-Z0-9]{2,5}$/.test(f));
+    if (!filiais.length) return { ok: false, erro: "Escolha ao menos uma escola." };
+    const mesesMax = Number(corpo.mesesMax) > 0 ? `&mesesMax=${Number(corpo.mesesMax)}` : "";
+    const r = await chamarPortal(`/api/crm/destinatarios?filiais=${encodeURIComponent(filiais.join(","))}${mesesMax}`);
+    if (r?.erro) return { ok: false, erro: String(r.erro) };
+    const lista: any[] = Array.isArray(r.destinatarios) ? r.destinatarios : [];
+
+    // Quem já recebeu o aviso do mesmo mês em outro disparo entra como pulado.
+    const jaRecebeu = new Set<string>();
+    const chaves = lista.map((d) => d.chave);
+    for (let i = 0; i < chaves.length; i += 300) {
+        const { data } = await supabaseAdmin.from("portal_disparo_itens").select("chave, mes")
+            .in("chave", chaves.slice(i, i + 300)).eq("status", "enviado").eq("conta_repeticao", true);
+        for (const x of data || []) jaRecebeu.add(`${x.chave}|${x.mes}`);
+    }
+
+    const { data: disparo, error } = await supabaseAdmin.from("portal_disparos").insert({
+        criado_por: autor, filiais, total: lista.length, excluidos: r.excluidos ?? null, por_filial: r.porFilial ?? null,
+        ritmo_por_minuto: Math.min(120, Math.max(1, Number(corpo.ritmo) || 60)),
+    }).select("id").single();
+    if (error) return { ok: false, erro: error.message };
+    const itens = lista.map((d) => {
+        const repetido = jaRecebeu.has(`${d.chave}|${d.mes}`);
+        return {
+            disparo_id: disparo.id, chave: d.chave, telefone: d.telefone, nome: d.primeiroNome, mes: d.mes, filial: d.filial,
+            filial_nome: d.filialNome, matricula: d.matricula, status: repetido ? "pulado" : "fila",
+            erro: repetido ? "já recebeu o aviso deste mês" : null,
+        };
+    });
+    for (let i = 0; i < itens.length; i += 500) {
+        const { error: e2 } = await supabaseAdmin.from("portal_disparo_itens").insert(itens.slice(i, i + 500));
+        if (e2) { await supabaseAdmin.from("portal_disparos").delete().eq("id", disparo.id); return { ok: false, erro: e2.message }; }
+    }
+    const progresso = await atualizarDisparo(disparo.id, {});
+    const naFila = Number(progresso.fila || 0);
+    const porMes: Record<string, number> = {};
+    for (const d of itens) if (d.status === "fila") porMes[d.mes] = (porMes[d.mes] || 0) + 1;
+    return {
+        ok: true, disparoId: disparo.id, total: itens.length, naFila, jaRecebeu: itens.length - naFila,
+        excluidos: r.excluidos, porFilial: r.porFilial, foraDoEscopo: r.foraDoEscopo, porMes,
+        custoEstimado: reais(naFila * CUSTO_POR_MENSAGEM),
+        amostra: itens.filter((d) => d.status === "fila").slice(0, 5).map((d) => ({ nome: d.nome, mes: d.mes, escola: d.filial_nome, texto: textoDoModelo(d.nome, d.mes, d.filial_nome) })),
+    };
+}
+
+async function mudarStatus(id: number, de: string[], para: string, extra: Record<string, unknown> = {}) {
+    const { data } = await supabaseAdmin.from("portal_disparos").update({ status: para, atualizado_em: new Date().toISOString(), ...extra })
+        .eq("id", id).in("status", de).select("id, status").maybeSingle();
+    return data;
+}
+
+async function iniciar(id: number) {
+    // Nada começa com o modelo em análise: senão o disparo sairia sozinho no minuto em que a Meta aprovasse.
+    const modelo = await statusDoModelo();
+    if (modelo.status !== "APPROVED") return { ok: false, erro: `O modelo ainda está ${modelo.status} na Meta. Só dá para iniciar depois de aprovado.` };
+    const ok = await mudarStatus(id, ["preparado", "pausado"], "enviando", { motivo: null, retomar_em: null, iniciado_em: new Date().toISOString() });
+    if (!ok) return { ok: false, erro: "Este disparo não pode ser iniciado (já terminou, foi cancelado ou já está enviando)." };
+    // Chama o trabalhador agora (pelo banco, sem esperar); o cron segue a cada minuto.
+    await supabaseAdmin.rpc("executar_portal_disparo", { p_corpo: { acao: "trabalhar", disparoId: id } }).then(() => {}, () => {});
+    return { ok: true };
+}
+
+async function cancelar(id: number, autor: string) {
+    const ok = await mudarStatus(id, ["preparado", "enviando", "pausado"], "cancelado", { motivo: `Cancelado por ${autor}.`, retomar_em: null, concluido_em: new Date().toISOString() });
+    if (!ok) return { ok: false, erro: "Este disparo já terminou." };
+    await supabaseAdmin.from("portal_disparo_itens").update({ status: "pulado", erro: "disparo cancelado" }).eq("disparo_id", id).eq("status", "fila");
+    await atualizarDisparo(id, {});
+    return { ok: true };
+}
+
+/* ENVIO */
+
+type Item = { id: number; chave: string; telefone: string; nome: string; mes: string; filial: string | null; filial_nome: string; conta_repeticao: boolean };
+
+/** Cadastro do CRM onde a mensagem fica registrada (última mensagem com cadastro deste telefone), como o whatsapp-send. */
+async function cadastroDoTelefone(chave: string): Promise<{ pid: string | null; filial: string | null; naoContatar: boolean }> {
+    const { data } = await supabaseAdmin.from(NOME_TABELA_MENSAGENS).select('"pessoaIdentificador", filial')
+        .eq("chave_telefone", chave).not("pessoaIdentificador", "is", null).order("criado_em", { ascending: false }).limit(1).maybeSingle();
+    const pid = data?.pessoaIdentificador ?? null;
+    let naoContatar = false;
+    if (pid) {
+        const { data: lead } = await supabaseAdmin.from(NOME_TABELA_LEADS).select("tags").eq("pessoaIdentificador", pid).maybeSingle();
+        naoContatar = !!(lead && temTagNaoContatar(lead.tags));
+    }
+    return { pid, filial: data?.filial ?? null, naoContatar };
+}
+
+function corpoGraph(item: Item) {
+    return {
+        messaging_product: "whatsapp",
+        to: item.telefone,
+        type: "template",
+        template: {
+            name: MODELO_PORTAL,
+            language: { code: "pt_BR" },
+            components: [{ type: "body", parameters: [item.nome, item.mes, item.filial_nome].map((t) => ({ type: "text", text: t })) }],
+        },
+    };
+}
+
+type Resultado = { ok: true; wamid: string } | { ok: false; codigo: number | null; mensagem: string; daConta: boolean };
+
+async function enviarItem(item: Item): Promise<Resultado> {
+    const cad = await cadastroDoTelefone(item.chave);
+    const corpo = corpoGraph(item);
+    const params = [item.nome, item.mes, item.filial_nome];
+    let resp: Response, j: any;
+    try {
+        resp = await fetch(`${GRAPH}/${PHONE_ID_PADRAO}/messages`, {
+            method: "POST", headers: { Authorization: `Bearer ${TOKEN_PADRAO}`, "Content-Type": "application/json" }, body: JSON.stringify(corpo),
+        });
+        j = await resp.json().catch(() => ({}));
+    } catch (e) {
+        return { ok: false, codigo: null, mensagem: "falha de rede: " + String(e), daConta: true };
+    }
+    const registro = {
+        pessoaIdentificador: cad.pid, telefone_whatsapp: item.telefone, filial: cad.filial, direcao: "saida", tipo: "template",
+        corpo_texto: textoDoModelo(item.nome, item.mes, item.filial_nome), phone_number_id_meta: PHONE_ID_PADRAO,
+        atendente_nome: NOME_ENVIO,
+    };
+    const extra = { template_nome: MODELO_PORTAL, template_idioma: "pt_BR", template_params: params, portal_disparo_item: item.id };
+    if (!resp.ok || j?.error) {
+        const codigo = Number(j?.error?.code) || null;
+        await supabaseAdmin.from(NOME_TABELA_MENSAGENS).insert({ ...registro, wa_status: "falhou", wa_status_erro: j?.error ?? { message: "erro desconhecido" }, payload_bruto: { ...j, ...extra } });
+        return { ok: false, codigo, mensagem: String(j?.error?.error_user_msg || j?.error?.message || `HTTP ${resp.status}`), daConta: codigo !== null && ERROS_DA_CONTA.has(codigo) };
+    }
+    const wamid = j.messages?.[0]?.id;
+    await supabaseAdmin.from(NOME_TABELA_MENSAGENS).insert({ ...registro, wa_message_id: wamid, wa_status: "enviado", payload_bruto: { ...j, ...extra } });
+    return { ok: true, wamid };
+}
+
+/** Falhas entre as últimas mensagens deste tipo de disparo (síncronas e as que a Meta recusou depois, pelo webhook). */
+async function taxaDeFalhas(): Promise<{ taxa: number; amostra: number }> {
+    const { data } = await supabaseAdmin.from("portal_disparo_itens").select("status, wa_message_id")
+        .in("status", ["enviado", "falhou"]).not("enviado_em", "is", null).order("enviado_em", { ascending: false }).limit(AMOSTRA_FALHAS);
+    const lista = data || [];
+    if (!lista.length) return { taxa: 0, amostra: 0 };
+    const ids = lista.map((x) => x.wa_message_id).filter(Boolean);
+    const falhouDepois = new Set<string>();
+    if (ids.length) {
+        const { data: msgs } = await supabaseAdmin.from(NOME_TABELA_MENSAGENS).select("wa_message_id, wa_status").in("wa_message_id", ids);
+        for (const m of msgs || []) if (m.wa_status === "falhou") falhouDepois.add(m.wa_message_id);
+    }
+    const falhas = lista.filter((x) => x.status === "falhou" || falhouDepois.has(x.wa_message_id)).length;
+    return { taxa: falhas / lista.length, amostra: lista.length };
+}
+
+async function pausarAuto(id: number, motivo: string, retomarEm: string | null) {
+    await atualizarDisparo(id, { status: "pausado", motivo, retomar_em: retomarEm, trabalhando_ate: null }, true);
+    return { disparoId: id, pausado: motivo, retomarEm };
+}
+
+async function trabalhar(corpo: any) {
+    const simular = corpo.simular === true;
+    const agora = new Date().toISOString();
+    // Pausas automáticas vencidas voltam a enviar.
+    if (!simular) {
+        await supabaseAdmin.from("portal_disparos").update({ status: "enviando", motivo: null, retomar_em: null, atualizado_em: agora })
+            .eq("status", "pausado").not("retomar_em", "is", null).lte("retomar_em", agora);
+    }
+    let q = supabaseAdmin.from("portal_disparos").select("*").order("id");
+    q = corpo.disparoId ? q.eq("id", Number(corpo.disparoId)) : q.eq("status", "enviando");
+    if (!simular && corpo.disparoId) q = q.eq("status", "enviando");
+    const { data: disparos } = await q;
+    const resultados = [];
+    for (const d of disparos || []) resultados.push(await trabalharDisparo(d, simular));
+    return { ok: true, simular, resultados };
+}
+
+async function trabalharDisparo(d: any, simular: boolean) {
+    const id = Number(d.id);
+    if (!simular) {
+        const { data: trava } = await supabaseAdmin.from("portal_disparos").update({ trabalhando_ate: new Date(Date.now() + 100_000).toISOString() })
+            .eq("id", id).eq("status", "enviando").or(`trabalhando_ate.is.null,trabalhando_ate.lt.${new Date().toISOString()}`).select("id").maybeSingle();
+        if (!trava) return { disparoId: id, ocupado: true };
+    }
+    const avisos: string[] = [];
+    try {
+        const hora = horaBrasilia();
+        if (!d.teste && (hora < HORA_INICIO || hora >= HORA_FIM)) {
+            if (simular) avisos.push(`fora do horário (${HORA_INICIO}h-${HORA_FIM}h): o envio real esperaria até ${proximaAbertura()}`);
+            else return await pausarAuto(id, `Fora do horário de envio (${HORA_INICIO}h às ${HORA_FIM}h). Volta sozinho às ${HORA_INICIO}h.`, proximaAbertura());
+        }
+        const modelo = await statusDoModelo();
+        if (modelo.status !== "APPROVED") {
+            if (simular) avisos.push(`modelo ${modelo.status}: o envio real pausaria e tentaria de novo em 30 min`);
+            else return await pausarAuto(id, `O modelo ${MODELO_PORTAL} está ${modelo.status} na Meta. Tentando de novo em 30 min.`, new Date(Date.now() + 30 * 60_000).toISOString());
+        }
+        const saude = await saudeDoNumero(Number(d.reserva_limite ?? 10));
+        if (qualidadeVermelha(saude)) {
+            if (simular) avisos.push(`qualidade ${saude.qualidade}/${saude.status}: o envio real pararia`);
+            else return await pausarAuto(id, `Parado: qualidade do número ${saude.qualidade || "?"} / ${saude.status || "?"}. Confira a conta na Meta antes de continuar.`, null);
+        }
+        const falhas = await taxaDeFalhas();
+        if (falhas.amostra >= MIN_AMOSTRA_FALHAS && falhas.taxa > LIMITE_FALHAS) {
+            if (simular) avisos.push(`falhas ${Math.round(falhas.taxa * 100)}%: o envio real pararia`);
+            else return await pausarAuto(id, `Parado: ${Math.round(falhas.taxa * 100)}% de falhas nas últimas ${falhas.amostra} mensagens. Veja os erros antes de continuar.`, null);
+        }
+        if (saude.vagas <= 0 && !d.teste) {
+            const motivo = `Limite diário da Meta atingido (${saude.usados24h} pessoas nas últimas 24 h; limite ${saude.limite}, reserva ${saude.reserva}). O resto fica para depois: tenta de novo em 1 h.`;
+            if (simular) avisos.push(motivo);
+            else return await pausarAuto(id, motivo, new Date(Date.now() + 3600_000).toISOString());
+        }
+
+        const ritmo = Math.min(120, Math.max(1, Number(d.ritmo_por_minuto) || 60));
+        const lote = d.teste ? 1 : Math.min(ritmo, Math.max(simular ? ritmo : 0, saude.vagas));
+        const { data: fila } = await supabaseAdmin.from("portal_disparo_itens")
+            .select("id, chave, telefone, nome, mes, filial, filial_nome, conta_repeticao").eq("disparo_id", id).eq("status", "fila").order("id").limit(lote);
+        const itens = (fila || []) as Item[];
+
+        if (simular) {
+            let pulariam = 0;
+            const exemplos = [];
+            for (const it of itens) {
+                const cad = await cadastroDoTelefone(it.chave);
+                const { count } = await supabaseAdmin.from("portal_disparo_itens").select("id", { count: "exact", head: true })
+                    .eq("chave", it.chave).eq("mes", it.mes).in("status", ["enviando", "enviado"]).eq("conta_repeticao", true);
+                if (cad.naoContatar || (count || 0) > 0) { pulariam++; continue; }
+                if (exemplos.length < 3) exemplos.push({ ...corpoGraph(it), to: mascarar(it.telefone) });
+            }
+            return { disparoId: id, simulado: true, avisos, saude, modelo: modelo.status, falhas, lote: itens.length, pulariam, enviaria: itens.length - pulariam, exemplos };
+        }
+
+        const intervalo = Math.floor(60_000 / ritmo);
+        const prazo = Date.now() + 55_000;
+        let enviados = 0, falhou = 0, pulados = 0;
+        for (const [n, it] of itens.entries()) {
+            if (Date.now() > prazo) break;
+            if (n > 0 && n % 10 === 0) {
+                // Alguém pausou ou cancelou no meio da rodada: para aqui.
+                const { data: atual } = await supabaseAdmin.from("portal_disparos").select("status").eq("id", id).single();
+                if (atual?.status !== "enviando") break;
+            }
+            // Reserva o item. O índice único (chave, mês) recusa quem já recebeu o aviso deste mês em outro disparo.
+            const { data: reservado, error: erroReserva } = await supabaseAdmin.from("portal_disparo_itens").update({ status: "enviando" })
+                .eq("id", it.id).eq("status", "fila").select("id").maybeSingle();
+            if (erroReserva) {
+                await supabaseAdmin.from("portal_disparo_itens").update({ status: "pulado", erro: "já recebeu o aviso deste mês" }).eq("id", it.id);
+                pulados++; continue;
+            }
+            if (!reservado) continue;
+            const cad = await cadastroDoTelefone(it.chave);
+            if (cad.naoContatar) {
+                await supabaseAdmin.from("portal_disparo_itens").update({ status: "pulado", erro: "pedido de não contato no CRM" }).eq("id", it.id);
+                pulados++; continue;
+            }
+            const inicio = Date.now();
+            const r = await enviarItem(it);
+            if (r.ok) {
+                await supabaseAdmin.from("portal_disparo_itens").update({ status: "enviado", wa_message_id: r.wamid, erro: null, enviado_em: new Date().toISOString() }).eq("id", it.id);
+                enviados++;
+            } else if (r.daConta) {
+                await supabaseAdmin.from("portal_disparo_itens").update({ status: "fila", erro: `${r.codigo ?? ""} ${r.mensagem}`.trim() }).eq("id", it.id);
+                const passageiro = r.codigo !== null && ERROS_PASSAGEIROS.has(r.codigo);
+                return await pausarAuto(id, `Parado pela Meta (erro ${r.codigo ?? "de rede"}: ${r.mensagem}).${passageiro ? " Tenta de novo em 5 min." : " Confira antes de continuar."}`,
+                    passageiro ? new Date(Date.now() + 5 * 60_000).toISOString() : null);
+            } else {
+                await supabaseAdmin.from("portal_disparo_itens").update({ status: "falhou", erro: `${r.codigo ?? ""} ${r.mensagem}`.trim(), enviado_em: new Date().toISOString() }).eq("id", it.id);
+                falhou++;
+            }
+            const espera = intervalo - (Date.now() - inicio);
+            if (espera > 0) await dormir(espera);
+        }
+        const p = await contarItens(id);
+        const terminou = Number(p.fila || 0) === 0;
+        await atualizarDisparo(id, terminou
+            ? { status: "concluido", motivo: "Todos os avisos foram processados.", concluido_em: new Date().toISOString(), trabalhando_ate: null }
+            : { trabalhando_ate: null }, true);
+        return { disparoId: id, enviados, falhou, pulados, restam: Number(p.fila || 0), concluido: terminou, vagasAntes: saude.vagas };
+    } finally {
+        if (!simular) await supabaseAdmin.from("portal_disparos").update({ trabalhando_ate: null }).eq("id", id).then(() => {}, () => {});
+    }
+}
+
+/* TESTE COM O ADMINISTRADOR */
+
+async function testeAdmin(corpo: any, autor: string) {
+    const numero = (Deno.env.get("WHATSAPP_NUMERO_ADMIN") || "").replace(/\D/g, "");
+    const chave = chaveTelefone(numero);
+    if (!chave) return { ok: false, erro: "WHATSAPP_NUMERO_ADMIN não configurado." };
+    const d = numero.startsWith("55") ? numero.slice(2) : numero;
+    const telefone = montarNumeroE164(d.slice(0, 2), d.slice(2)) || numero;
+    const aluno = await chamarPortal("/api/crm/aluno", { telefone });
+    const nomes = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+    const hoje = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
+    const mes = aluno?.proximoMesParaPagar || `${nomes[Number(hoje.slice(5, 7)) - 1]}/${hoje.slice(0, 4)}`;
+    const escola = String(aluno?.filial || "Brasília").replace(/^Nova Acr[oó]pole\s*[-–—]?\s*/i, "");
+    const nome = aluno?.nome || "Henrique";
+    const modelo = await statusDoModelo();
+    const previa = { nome, mes, escola, texto: textoDoModelo(nome, mes, escola), alunoEncontrado: !!aluno?.encontrado, modelo: modelo.status, telefone: mascarar(telefone) };
+    if (corpo.enviar !== true) return { ok: true, enviado: false, previa, aviso: "Sem enviar=true só mostra a prévia." };
+    if (modelo.status !== "APPROVED") return { ok: false, enviado: false, previa, erro: `Modelo ${modelo.status}: o teste real só sai com o modelo aprovado.` };
+    const { data: disp, error } = await supabaseAdmin.from("portal_disparos").insert({
+        criado_por: autor, filiais: [], total: 1, teste: true, status: "enviando", iniciado_em: new Date().toISOString(), motivo: "Teste com o WhatsApp do administrador",
+    }).select("*").single();
+    if (error) return { ok: false, erro: error.message };
+    await supabaseAdmin.from("portal_disparo_itens").insert({ disparo_id: disp.id, chave, telefone, nome, mes, filial: null, filial_nome: escola, conta_repeticao: false });
+    const r = await trabalharDisparo(disp, false);
+    const { data: item } = await supabaseAdmin.from("portal_disparo_itens").select("status, wa_message_id, erro").eq("disparo_id", disp.id).single();
+    return { ok: item?.status === "enviado", enviado: item?.status === "enviado", disparoId: disp.id, item: { status: item?.status, erro: item?.erro, temWamid: !!item?.wa_message_id }, previa, resultado: r };
+}
+
+async function estado() {
+    const [modelo, saude] = await Promise.all([statusDoModelo(), saudeDoNumero(10)]);
+    return { ok: true, modelo: modelo.status, modeloErro: modelo.erro, saude, custoPorMensagem: CUSTO_POR_MENSAGEM, horario: `${HORA_INICIO}h-${HORA_FIM}h` };
+}
+
+Deno.serve(async (req) => {
+    const cors = handleCors(req);
+    if (cors) return cors;
+    if (req.method !== "POST") return json({ ok: false, erro: "Use POST." }, 405);
+    let corpo: any = {};
+    try { corpo = await req.json(); } catch { /* */ }
+    const token = Deno.env.get("FUNIL_ANALISE_TOKEN");
+    const interno = !!token && req.headers.get("x-funil-token") === token;
+    const admin = interno ? null : await adminValido(corpo.usuario, corpo.senhaHash);
+    if (!interno && !admin) return json({ ok: false, erro: "Só um administrador do CRM, com a senha, mexe no disparo do Portal." }, 403);
+    const autor = admin || "sistema";
+    try {
+        const id = Number(corpo.disparoId) || 0;
+        switch (corpo.acao) {
+            case "estado": return json(await estado());
+            case "preparar": return json(await preparar(corpo, autor));
+            case "iniciar": return json(id ? await iniciar(id) : { ok: false, erro: "disparoId faltando" });
+            case "pausar": {
+                const ok = id && await mudarStatus(id, ["enviando", "pausado"], "pausado", { motivo: `Pausado por ${autor}.`, retomar_em: null });
+                return json(ok ? { ok: true } : { ok: false, erro: "Este disparo não está enviando." });
+            }
+            case "cancelar": return json(id ? await cancelar(id, autor) : { ok: false, erro: "disparoId faltando" });
+            case "trabalhar": return json(await trabalhar(corpo));
+            case "teste_admin": return json(await testeAdmin(corpo, autor));
+            default: return json({ ok: false, erro: "Ação desconhecida." }, 400);
+        }
+    } catch (e) {
+        console.error(e);
+        return json({ ok: false, erro: String((e as Error).message || e) }, 500);
+    }
+});

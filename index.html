@@ -1013,6 +1013,31 @@
         </div>
     </div>
 
+    <!-- Modal: Disparo do aviso de pagamento do Portal (js/whatsapp-portal.js, 30/11/2026) -->
+    <div class="overlay" id="overlayModalDisparoPortal" onclick="fecharDisparoPortal()"></div>
+    <div class="modal" id="modalDisparoPortal" style="max-width:760px;">
+        <div class="modal-header">
+            <h3><i class="fa-solid fa-paper-plane"></i> Disparo do aviso de pagamento</h3>
+            <button style="background:none;border:none;font-size:18px;cursor:pointer;color:var(--text-muted);" onclick="fecharDisparoPortal()" aria-label="Fechar"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="modal-body">
+            <p style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">Manda o modelo <strong>portal_contribuicao_disponivel</strong> ("Olá, {{1}}! Sua contribuição de {{2}} na Nova Acrópole {{3}} já pode ser paga pelo Portal do Aluno, por Pix...") aos alunos ativos que têm contribuição a pagar. O mês é o mesmo que o botão "Receber código Pix" cobra. As respostas caem nesta seção Portal e o robô do Portal atende.</p>
+            <label class="filial-campo" style="max-width:320px;">
+                <span class="filial-campo-rotulo">Senha do CRM (administrador)</span>
+                <input type="password" id="disparoPortalSenha" autocomplete="current-password" onkeydown="if (event.key === 'Enter') carregarEstadoDisparoPortal()">
+                <span class="filial-campo-ajuda"><button type="button" class="btn-secondary-mini" onclick="carregarEstadoDisparoPortal()">Consultar</button></span>
+            </label>
+            <div id="disparoPortalEstado" class="disparo-portal-estado" aria-live="polite"></div>
+            <h4 class="filial-grupo">1. Escolas</h4>
+            <div id="disparoPortalEscolas" class="disparo-portal-escolas"></div>
+            <button class="btn-secondary" id="disparoPortalPrepararBtn" style="margin-top:8px;" onclick="prepararDisparoPortal()"><i class="fa-solid fa-list-check"></i> Preparar a lista</button>
+            <div id="disparoPortalPrevia" aria-live="polite"></div>
+            <h4 class="filial-grupo">Acompanhamento e histórico</h4>
+            <div id="disparoPortalProgresso" aria-live="polite"></div>
+            <div id="disparoPortalHistorico"></div>
+        </div>
+    </div>
+
     <!-- Modal: Gerenciar Filiais -->
     <div class="overlay" id="overlayModalFiliais" onclick="fecharGerenciarFiliais()"></div>
     <div class="modal" id="modalFiliais">

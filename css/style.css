@@ -1695,3 +1695,20 @@ select:hover { border-color: #b9c7c2; }
 .wpp-portal-badge-atendente { font-size:10px; padding:1px 7px; border-radius:8px; background:#fee2e2; color:#991b1b; font-weight:700; }
 .wpp-portal-robo { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:600; padding:5px 10px; border-radius:16px; border:1px solid var(--border-color); background:#fff; cursor:pointer; white-space:nowrap; }
 .wpp-portal-robo input { width:16px; height:16px; accent-color:#0f766e; cursor:pointer; }
+
+/* Disparo do aviso de pagamento do Portal (js/whatsapp-portal.js, 30/11/2026) */
+.disparo-portal-estado { margin:8px 0; }
+.disparo-portal-chips { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0; }
+.disparo-portal-escolas { display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:4px 12px; font-size:12px; }
+.disparo-portal-escola { display:flex; align-items:center; gap:6px; }
+.disparo-portal-escola.todas { grid-column:1 / -1; }
+.disparo-portal-n { margin-left:auto; color:var(--text-muted); font-variant-numeric:tabular-nums; }
+.disparo-portal-lista { font-size:12px; margin:6px 0 6px 18px; }
+.disparo-portal-lista li { margin-bottom:4px; }
+.disparo-portal-confirmar { border:1px solid #fcd34d; background:#fffbeb; border-radius:8px; padding:10px 12px; font-size:13px; }
+.disparo-portal-enviar { font-size:14px; padding:10px 16px; }
+.disparo-portal-progresso { border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; font-size:12px; margin-bottom:8px; }
+.disparo-portal-barra { height:8px; background:#e2e8f0; border-radius:4px; overflow:hidden; margin:6px 0; }
+.disparo-portal-barra span { display:block; height:100%; background:#0f766e; transition:width .4s; }
+.disparo-portal-tabela { width:100%; border-collapse:collapse; font-size:11px; }
+.disparo-portal-tabela th, .disparo-portal-tabela td { text-align:left; padding:4px 6px; border-bottom:1px solid #f1f5f9; vertical-align:top; }

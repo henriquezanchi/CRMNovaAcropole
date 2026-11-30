@@ -69,3 +69,6 @@ verify_jwt = false
 # Admin + senha conferidos dentro da função (publicada sem verificação de JWT).
 [functions.whatsapp-modelos]
 verify_jwt = false
+
+[functions.portal-disparo]
+verify_jwt = false
