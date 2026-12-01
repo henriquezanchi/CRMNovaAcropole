@@ -779,6 +779,21 @@ async function enviar() {
     const semVagaLimite = (n: NumeroPool) => semVagaTeto(n) || n.usados24h >= n.limite - n.margem;
     const podeEnviarPor = (n: NumeroPool) => !semVagaLimite(n) && (!n.pagamento.bloqueado || testeLiberado.get(n.id));
     for (const it of itens) {
+        // A fila do aniversário só registra o parabéns já enviado (parabenizar-aniversariantes). Se ele voltar para a
+        // fila (falha temporária da Meta), nunca sai por aqui: sairia com o modelo errado e 1 variável (caso real
+        // 01/12, erro 132000) e gastaria o envio de teste do bloqueio de pagamento.
+        {
+            let ca = campanhas.get(it.campanha_id);
+            if (!ca) {
+                const { data } = await supabaseAdmin.from("campanhas_whatsapp").select("*").eq("id", it.campanha_id).single();
+                ca = data; campanhas.set(it.campanha_id, ca);
+            }
+            if (ca?.config?.aniversario) {
+                await supabaseAdmin.from("campanha_fila").update({ status: "cancelado", motivo: "parabéns sai só pelo envio de aniversário" }).eq("id", it.id);
+                resultados.push({ id: it.id, status: "cancelado_aniversario" });
+                continue;
+            }
+        }
         if (pool.every((n) => n.pagamento.bloqueado && !testeLiberado.get(n.id))) {
             await supabaseAdmin.from("campanha_fila").update({ status: "pendente", agendado_para: new Date(Date.now() + MINUTOS_TESTE_PAGAMENTO * 60_000).toISOString() }).eq("id", it.id);
             resultados.push({ id: it.id, status: "adiado_pagamento" });
