@@ -11955,3 +11955,18 @@ Cidade Jardim começaram em 03/08 e 27/08).
   não só o evento "Abertura de Turma". `escolasDaRegiao()` devolve `comTurma` (escolas com turma recente ou
   abertura/aula experimental na agenda). Resposta que fala de turma nova (`falaDeTurmaNova()`) para escola fora dessa
   lista é bloqueada e passa para atendente; "te aviso quando abrir" não bloqueia.
+
+## Portal x campanha + WhatsApp no celular (01/12/2026)
+
+- Caso real Maria (aluna do Setor Universitário): agradeceu o parabéns e quem respondeu foi o robô do Portal, porque o
+  telefone dela está em `portal_contatos`. `portal_conversa_eh_campanha(chave)` (`migracao_portal_x_campanha.sql`, JÁ
+  RODADA): olha a última mensagem AUTOMÁTICA nossa para o telefone nas últimas 72 h; se foi de campanha/parabéns
+  ("Parabéns automático", "Campanha %", "Assistente da campanha%"), a conversa é da campanha. Usada no
+  `whatsapp-webhook` (antes de mandar para o Portal) e nas varreduras `portal_conversas_aguardando`/
+  `campanha_conversas_aguardando` (esta agora não responde conversa que está na seção Portal). Mensagens da equipe não
+  decidem.
+- Fila do aniversário nunca é reenviada pela campanha (`campanha-whatsapp`, `enviar()`): com o pagamento pendente
+  (131042) os parabéns voltavam para a fila e saíam com o modelo errado (erro 132000).
+- Celular (≤760px, `css/style.css` no fim): topo do CRM numa linha só; com conversa aberta no WhatsApp o topo e o menu
+  somem; etiquetas/robô/sugestão de IA/lembrete atrás do botão "Etiquetas e robô" (`alternarDetalhesConversaWpp()`,
+  só aparece no celular); caixa da sugestão da IA com até 38% da tela.
