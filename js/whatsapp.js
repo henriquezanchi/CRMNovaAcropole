@@ -6217,10 +6217,21 @@ async function abrirChatWpp(leadId) {
             <button class="icon-btn" title="Exportar conversa (.txt) — auditoria/LGPD" onclick="exportarConversaWppTxt('${leadId}', ${argJs(lead.pessoaNome || 'lead')})"><i class="fa-solid fa-file-export"></i></button>
             <button class="icon-btn" title="Esse WhatsApp não é desta pessoa (telefone errado)" onclick="confirmarNumeroErradoWpp('${leadId}')"><i class="fa-solid fa-user-slash"></i></button>
             <button class="btn-toggle" style="font-size:10px;" title="Abre a ficha completa do lead (eventos, tags, resumo, lembrete, histórico, etc.)" onclick="abrirFichaCompletaDoWpp('${leadId}')"><i class="fa-solid fa-address-card"></i> Ficha completa</button>
+            <button class="btn-toggle wpp-btn-detalhes" type="button" aria-expanded="false" onclick="alternarDetalhesConversaWpp(this)"><i class="fa-solid fa-tags"></i> Etiquetas e robô</button>
         `;
+        document.getElementById('wppChatTagsBlock')?.classList.remove('aberto');
     }
 
     await chatWpp.abrir(leadId);
+}
+
+// Celular (01/12/2026): etiquetas, botão do robô, sugestão de IA e lembrete ficam escondidos atrás deste botão,
+// para a conversa ocupar a tela. No computador o botão não aparece e o bloco fica sempre visível.
+function alternarDetalhesConversaWpp(botao) {
+    const bloco = document.getElementById('wppChatTagsBlock');
+    if (!bloco) return;
+    const aberto = bloco.classList.toggle('aberto');
+    if (botao) botao.setAttribute('aria-expanded', aberto ? 'true' : 'false');
 }
 
 // Vincula manualmente uma conversa "não identificada" (mensagem recebida

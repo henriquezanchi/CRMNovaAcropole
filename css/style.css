@@ -1738,3 +1738,46 @@ select:hover { border-color: #b9c7c2; }
 .wpp-btn-esperando-equipe.tem { background: #fff7ed; border-color: #fdba74; color: #9a3412; }
 .wpp-btn-esperando-equipe.ativo { background: #9a3412; border-color: #9a3412; color: #fff; }
 .wpp-esperando-chip { font-size: 10px; color: #9a3412; background: #fff7ed; border: 1px solid #fed7aa; border-radius: 6px; padding: 1px 6px; margin-top: 3px; display: inline-block; }
+
+/* WhatsApp no celular (01/12/2026, pedido do usuário: "telas muito apertadas").
+   Lista: topo do CRM numa linha só. Conversa aberta: o topo do CRM e o menu somem (o "← Conversas" volta),
+   etiquetas/robô ficam atrás do botão "Etiquetas e robô" e a sugestão da IA tem altura máxima. */
+.wpp-btn-detalhes { display: none; }
+@media (max-width: 760px) {
+    .topbar { flex-wrap: nowrap; overflow-x: auto; gap: 8px; padding: 8px 10px; }
+    .topbar > div { flex-shrink: 0; flex-wrap: nowrap; }
+    .topbar-logo, #topbar-subtitle { display: none; }
+    .topbar h2 { font-size: 14px !important; white-space: nowrap; }
+    .topbar .btn-toggle, .topbar .usuario-logado-pill { padding: 6px 9px; font-size: 12px; }
+    #filialSelect { max-width: 150px; font-size: 12px !important; }
+
+    body:has(#tab-whatsapp.active .wpp-layout.conversa-aberta) .topbar,
+    body:has(#tab-whatsapp.active .wpp-layout.conversa-aberta) .sidebar { display: none; }
+    #tab-whatsapp .wpp-layout.conversa-aberta { height: 100dvh; }
+    .wpp-voltar { padding: 9px 12px; }
+
+    #wppChatHeader { padding: 8px 10px; gap: 6px; }
+    #wppChatHeader > div:first-child { width: 30px !important; height: 30px !important; font-size: 14px !important; }
+    #wppChatHeader > div:nth-child(2) { min-width: 0 !important; flex: 1 1 calc(100% - 40px) !important; }
+    #wppChatHeader > div:nth-child(2) > div:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px !important; }
+    #wppChatHeader .icon-btn { padding: 6px; }
+    #wppChatHeader .btn-toggle { font-size: 12px !important; padding: 6px 10px; }
+    .wpp-btn-detalhes { display: inline-flex; align-items: center; gap: 5px; }
+    .wpp-btn-detalhes[aria-expanded="true"] { background: #eef5f3; color: var(--na-green); }
+    #wppChatTagsBlock:not(.aberto) { display: none; }
+    #wppChatTagsBlock.aberto { flex-shrink: 0; max-height: 45dvh; overflow-y: auto; }
+    #wppChatHeader, .wpp-voltar, #wppSugestaoIaBox, #tab-whatsapp .chat-input-area { flex-shrink: 0; }
+
+    #wppSugestaoIaBox > div { max-height: 38dvh; overflow-y: auto; margin: 0 8px 6px !important; }
+    #wppSugestaoIaBox .agente-crm-contexto p, #wppSugestaoIaBox .agente-crm-contexto small { display: none; }
+    #wppSugestaoIaBox .agente-crm-contexto strong { font-size: 13px; }
+    #wppSugestaoIaBox .agente-crm-contexto blockquote { font-size: 13px; margin: 4px 0; }
+    #wppSugestaoIaBox textarea { font-size: 15px !important; }
+
+    #tab-whatsapp .chat-messages { flex: 1 1 auto; min-height: 120px; padding: 10px 12px; }
+    #tab-whatsapp .msg { max-width: 86%; font-size: 15px; }
+
+    #tab-whatsapp .wpp-contact-item { min-height: 0; padding: 10px; gap: 10px; }
+    #tab-whatsapp .wpp-contact-avatar { width: 38px; height: 38px; }
+    #tab-whatsapp .wpp-contact-acoes { flex-direction: row; gap: 10px; }
+}
