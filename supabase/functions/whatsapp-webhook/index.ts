@@ -358,6 +358,9 @@ async function tratarMensagemDoPortal(numero: string, waMessageId: string, texto
     const chave = chaveTelefone(numero);
     const contato = await contatoDoPortal(chave);
     if (!contato || !chave) return false;
+    // Resposta a parabéns/campanha de quem é aluno do Portal fica com o robô da campanha (01/12/2026, caso Maria).
+    const { data: daCampanha } = await supabaseAdmin.rpc("portal_conversa_eh_campanha", { p_chave: chave });
+    if (daCampanha === true) return false;
     await supabaseAdmin.from("portal_atendimentos").upsert({ chave, telefone: numero }, { onConflict: "chave", ignoreDuplicates: true });
     const { data: m } = await supabaseAdmin.from(NOME_TABELA_MENSAGENS).select("id").eq("wa_message_id", waMessageId).maybeSingle();
     if (texto && PEDIDO_NAO_CONTATAR_PORTAL.some((re) => re.test(texto))) {
