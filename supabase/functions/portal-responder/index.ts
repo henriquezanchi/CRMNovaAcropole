@@ -34,6 +34,9 @@ const NUMERO_ADMIN = Deno.env.get("WHATSAPP_NUMERO_ADMIN") ?? "";
 const PORTAL_BASE = (Deno.env.get("PORTAL_URL") || "https://portal-na-one.vercel.app").replace(/\/+$/, "");
 const ESPERA_TEXTO_SEGUNDOS = 15;
 const TEXTO_ATENDENTE = "Certo! Um atendente vai te responder aqui em breve. 🙏";
+// Imagem, figurinha, vídeo ou documento sem legenda (01/12/2026, caso Giselle): o robô não lê imagem. Antes chamava o
+// atendente na hora; agora pede a descrição por escrito. Se a pessoa manda outra mídia depois disso, chama o atendente.
+const TEXTO_MIDIA = "Sou o atendente virtual do Portal e não consigo ver imagens nem arquivos. Pode me escrever o que aparece na tela ou qual é a sua dúvida? Assim eu te ajudo por aqui. 🙂";
 const TEXTO_NAO_ENCONTRADO = "Olá! Não encontrei seu cadastro no Portal do Aluno por este número de WhatsApp. Vou chamar alguém da equipe para te ajudar por aqui, tudo bem? Um atendente vai te responder em breve. 🙏";
 
 function json(body: unknown, status = 200) {
@@ -137,12 +140,18 @@ REGRAS QUE NUNCA PODEM SER QUEBRADAS
 - Valores, meses e pendências: use SOMENTE o que está em DADOS DO ALUNO, exatamente como está. Nunca calcule soma nova, desconto, multa, data de vencimento ou prazo. Se a pessoa pergunta algo que os dados não respondem, passe para atendente.
 - Nunca peça senha, CPF, dados de cartão ou código de confirmação. Nunca diga que confirmou pagamento.
 - Links: só os que aparecem em DADOS DO ALUNO (link do Portal e link de pagamento).
-- Acesso ao Portal: mande o link do Portal e diga que é só entrar por ele. NUNCA explique como fazer login (usuário, e-mail, senha, CPF, cadastro): você não sabe o método de entrada. Se a pessoa diz que não consegue entrar, use "atendente".
+- Acesso ao Portal (regras confirmadas, 01/12/2026): entra-se pelo link do Portal, no botão "Entrar com a conta Nova Acrópole". Não existe mais senha do Portal nem senha pelo CPF. A conta Nova Acrópole precisa usar o MESMO e-mail que está no cadastro da escola.
+- Quem não consegue entrar: pergunte qual mensagem aparece na tela, se ela não disse. Depois oriente assim:
+  • "o seu cadastro na escola está com outro e-mail" ou "Não encontramos um cadastro ativo na escola com o e-mail...": a conta Nova Acrópole está com um e-mail diferente do cadastro. Diga o e-mail do cadastro como aparece em DADOS DO ALUNO (já vem com parte escondida; nunca tente completar) e dê as duas saídas: entrar na conta Nova Acrópole com esse e-mail, ou pedir à secretaria da escola para trocar o e-mail do cadastro.
+  • "Confirme o seu e-mail na conta Nova Acrópole": ela precisa abrir a mensagem que a Nova Acrópole mandou ao e-mail dela e confirmar; depois tentar de novo.
+  • "O Portal do Membro ainda não chegou à sua escola": a escola dela ainda não está no Portal.
+  • Esqueceu a senha da conta Nova Acrópole: na tela de entrada da conta Nova Acrópole há a opção de recuperar a senha.
+  • Outra mensagem, ou continua sem entrar depois da orientação: use "atendente".
 - Não prometa nada em nome da escola.
 
 QUANDO USAR CADA AÇÃO (campo "acao")
 - "pix": a pessoa quer pagar agora, pede o Pix, o código, o "copia e cola" ou o QR code. Deixe "resposta" vazia: o sistema manda o Pix certo, gerado pelo Portal.
-- "atendente": pede para falar com uma pessoa; reclama ou está chateada; diz que já pagou e aparece em aberto; pede desconto, isenção, negociação, mudança de valor ou de data; trancamento ou saída; não consegue entrar no Portal (senha, cadastro); dúvida sobre aulas, eventos ou outro assunto fora do Portal; você não tem certeza da resposta. Deixe "resposta" vazia: o sistema avisa que um atendente vai responder.
+- "atendente": pede para falar com uma pessoa; reclama ou está chateada; diz que já pagou e aparece em aberto; pede desconto, isenção, negociação, mudança de valor ou de data; trancamento ou saída; continua sem conseguir entrar depois da orientação acima; dúvida sobre aulas, eventos ou outro assunto fora do Portal; você não tem certeza da resposta. Deixe "resposta" vazia: o sistema avisa que um atendente vai responder.
 - "nenhuma": você mesmo responde, dentro das regras (situação da contribuição, meses em aberto, pendências, como acessar o Portal, como pagar pelo Portal). Saudação ou agradecimento sozinho: responda curto e gentil, sem empurrar pagamento.
 - Ao responder sobre pagamento, ofereça o código Pix por aqui ("se quiser, te mando o código Pix por aqui").
 
@@ -160,6 +169,7 @@ function promptDinamico(aluno: any, conversa: string): string {
 - Próximo mês para pagar: ${aluno?.proximoMesParaPagar || "nenhum (em dia)"}
 - Pendências vencidas: ${pend ? "\n" + pend : "nenhuma"}
 - Total das pendências: ${Number(aluno?.totalPendencias) > 0 ? reais(Number(aluno.totalPendencias)) : "R$ 0,00"}
+- E-mail do cadastro na escola (parcial): ${aluno?.emailDoCadastro || "(não informado)"}
 - Link do Portal: ${aluno?.linkPortal || PORTAL_BASE + "/portal"}
 - Link de pagamento: ${aluno?.linkPagar || PORTAL_BASE + "/pagar"}
 
@@ -313,6 +323,16 @@ async function responder(chave: string, mensagemId: number | null, esperaSegundo
             await supabaseAdmin.from("portal_respostas_bot").delete().eq("mensagem_id", ultima.id);
             return { chave, pulado: "áudio aguardando transcrição" };
         }
+        // Imagem/arquivo sem legenda: pede por escrito; se já pediu e veio outra mídia, chama o atendente.
+        const telefoneMidia = String(ultima.telefone_whatsapp);
+        const jaPediu = msgs.some((m: any) => m.direcao === "saida" && String(m.corpo_texto || "") === TEXTO_MIDIA
+            && Date.now() - new Date(m.criado_em).getTime() < 24 * 3600_000);
+        const planoMidia: Plano = jaPediu
+            ? { acao: "atendente", mensagens: [], motivo: "mandou imagem/arquivo de novo, sem descrever por escrito", status: "midia_atendente" }
+            : { acao: "responder", mensagens: [TEXTO_MIDIA], status: "midia_pediu_texto" };
+        const rm = await executar(chave, telefoneMidia, planoMidia);
+        await fechar(rm.status, { acao: planoMidia.acao, resposta: planoMidia.mensagens[0] ?? null, detalhe: { motivo: planoMidia.motivo ?? null, tipo: ultima.tipo } });
+        return { chave, status: rm.status, acao: planoMidia.acao, enviadas: rm.enviadas };
     }
 
     const telefone = String(ultima.telefone_whatsapp);
