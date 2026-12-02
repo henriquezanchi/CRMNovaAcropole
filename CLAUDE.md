@@ -11989,7 +11989,7 @@ Cidade Jardim começaram em 03/08 e 27/08).
 ## Chamados do Portal e gaveta de concluídos (02/12/2026)
 
 Pedido do dono: guardar um atendimento do Portal "na gaveta", marcando como concluído, com índices de chamados.
-- `migracao_portal_chamados.sql` (AINDA NÃO RODADA; só acrescenta objetos): tabela `portal_chamados` (id, chave,
+- `migracao_portal_chamados.sql` (JÁ RODADA (02/12/2026); só acrescenta objetos): tabela `portal_chamados` (id, chave,
   aberto_em, origem, atendente_nome, concluido_em, concluido_por, nota; RLS com leitura aberta; realtime), índice único
   parcial = no máximo 1 chamado aberto por chave. Abertura sem mexer em Edge Function: gatilho
   `tg_portal_chamado_atendimento` em `portal_atendimentos` (pediu_atendente_em preenchido → 'pediu atendente';
