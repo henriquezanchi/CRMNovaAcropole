@@ -57,10 +57,10 @@ const TEXTO_ATENDENTE = "Certo! Um atendente vai te responder aqui em breve. �
 // Imagem, figurinha, vídeo ou documento sem legenda (01/12/2026, caso Giselle): o robô não lê imagem. Antes chamava o
 // atendente na hora; agora pede a descrição por escrito. Se a pessoa manda outra mídia depois disso, chama o atendente.
 const TEXTO_MIDIA = "Sou o atendente virtual do Portal e não consigo ver imagens nem arquivos. Pode me escrever o que aparece na tela ou qual é a sua dúvida? Assim eu te ajudo por aqui. 🙂";
-// Resposta ao botão "Não vou pagar este" (texto aprovado pelo dono, 02/12/2026).
-const TEXTO_NAO_VOU_PAGAR = "Tudo bem! Esse Pix vai vencer sozinho, não precisa fazer nada. Quando quiser pagar, é só pedir um novo por aqui ou pelo Portal.";
-// Mesmo botão com o Pix do carrinho (vários itens): cita o que estava no Pix.
-const TEXTO_NAO_VOU_PAGAR_CARRINHO = (itens: string) => `Tudo bem! O Pix de ${itens || "os itens do seu carrinho"} vai vencer sozinho, não precisa fazer nada. Quando quiser pagar, é só pedir um novo por aqui ou pelo Portal.`;
+// Resposta ao botão "Não vou pagar este", no Pix avulso e no do carrinho (decisão do dono, 02/12/2026: falar em "vencer
+// sozinho" confunde; a pessoa lê "cancelado"). Por dentro nada muda: o Portal marca o Pix como "expirado" e ele vence
+// sozinho na Cora, sem cancelar lá (R$ 0,30 por cancelamento).
+const TEXTO_NAO_VOU_PAGAR = "Pronto, cancelado! Quando quiser pagar, é só pedir um novo Pix por aqui ou pelo Portal.";
 const TEXTO_NAO_ENCONTRADO = "Olá! Não encontrei seu cadastro no Portal do Aluno por este número de WhatsApp. Vou chamar alguém da equipe para te ajudar por aqui, tudo bem? Um atendente vai te responder em breve. 🙏";
 
 function json(body: unknown, status = 200) {
@@ -161,8 +161,7 @@ async function planoNaoVouPagar(telefone: string, simulado?: any): Promise<Plano
     const p = simulado ?? await chamarPortal("/api/crm/pix-nao-vou-pagar", { telefone });
     if (p?.erro) return { acao: "atendente", mensagens: [], motivo: "\"Não vou pagar este\" falhou no Portal: " + p.erro, status: "nao_vou_pagar_falhou", detalhe: p };
     if (p?.encontrado === false) return { acao: "atendente", mensagens: [TEXTO_NAO_ENCONTRADO], motivo: "aluno não encontrado no Portal pelo telefone", status: "nao_encontrado" };
-    const texto = p?.ok && p?.carrinho ? TEXTO_NAO_VOU_PAGAR_CARRINHO(String(p.mes ?? "")) : TEXTO_NAO_VOU_PAGAR;
-    return { acao: "nao_vou_pagar", mensagens: [texto], status: p?.ok ? "nao_vou_pagar" : "nao_vou_pagar_sem_pix", detalhe: { mes: p?.mes ?? null, carrinho: p?.carrinho === true } };
+    return { acao: "nao_vou_pagar", mensagens: [TEXTO_NAO_VOU_PAGAR], status: p?.ok ? "nao_vou_pagar" : "nao_vou_pagar_sem_pix", detalhe: { mes: p?.mes ?? null, carrinho: p?.carrinho === true } };
 }
 
 function promptFixo(): string {
