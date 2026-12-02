@@ -11977,6 +11977,9 @@ Cidade Jardim começaram em 03/08 e 27/08).
   `whatsapp-webhook` (antes de mandar para o Portal) e nas varreduras `portal_conversas_aguardando`/
   `campanha_conversas_aguardando` (esta agora não responde conversa que está na seção Portal). Mensagens da equipe não
   decidem.
+  Resposta do "Robô do Portal" também não decide (`migracao_portal_x_campanha_robo.sql`, JÁ RODADA, 02/12): só as
+  mensagens que nós iniciamos (parabéns/campanha x "Disparo do Portal"/"Aviso automático do Portal"). A conversa da
+  Maria foi tirada da seção Portal (linha de `portal_atendimentos` apagada); a lista geral esconde quem tem essa linha.
 - Fila do aniversário nunca é reenviada pela campanha (`campanha-whatsapp`, `enviar()`): com o pagamento pendente
   (131042) os parabéns voltavam para a fila e saíam com o modelo errado (erro 132000).
 - Celular (≤760px, `css/style.css` no fim): topo do CRM numa linha só; com conversa aberta no WhatsApp o topo e o menu
