@@ -17,14 +17,30 @@
 //   - {acao:"simular", telefone? | admin:true, texto? | botao?, pix?, aluno?, enviar_admin?}: monta a resposta sem
 //     gravar nada; com enviar_admin=true manda o resultado SÓ para o WhatsApp do administrador (teste).
 //   - {acao:"criar_modelo"}: envia à Meta o modelo portal_contribuicao_disponivel (UTILITY, pt_BR, 3 botões).
-//   - {acao:"status_modelo"}: situação do modelo na Meta.
+//   - {acao:"status_modelo", modelo?:"pix"}: situação do modelo na Meta.
+//
+// Aviso de Pix em aberto (02/12/2026, autorizado pelo dono; modelo portal_pix_em_aberto, UTILITY, pt_BR):
+//   - Disparo: {acao:"aviso_pix"} pelo cron próprio (migracao_portal_aviso_pix.sql, a cada 5 min das 9h às 20h) e
+//     também na rodada do cron de sempre ({}), que só roda quando há conversa esperando.
+//   - Criação ÚNICA: na rodada do cron, se não há registro em log_atividade (acao "modelo_whatsapp_criado",
+//     detalhes.nome = portal_pix_em_aberto), envia o modelo à Meta e grava o registro (mesmo se a Meta recusar: não
+//     repete; o administrador é avisado). Recriar só à mão ({acao:"criar_modelo", modelo:"pix"}).
+//   - Envio: na rodada do cron, das 9h às 20h de Brasília, com o modelo APPROVED (status guardado em log_atividade,
+//     acao "modelo_whatsapp_status": a Meta é consultada no máximo a cada 30 min, ou a cada 6 h depois de aprovado),
+//     busca /api/crm/pix-em-aberto no Portal (até 20 por rodada, já reservadas lá: um aviso por cobrança) e manda o
+//     modelo, gravando em mensagens_whatsapp como "Aviso automático do Portal". Pula portal_nao_contatar e
+//     "Não Contatar" no cadastro do CRM.
+//   - Botão "Não vou pagar este": /api/crm/pix-nao-vou-pagar (o Portal deixa o Pix vencer sozinho, sem cancelar na
+//     Cora, que cobra R$ 0,30 por cancelamento) e responde TEXTO_NAO_VOU_PAGAR, sem chamar atendente.
 // Idempotência: portal_respostas_bot (chave primária = mensagem) impede responder a mesma mensagem duas vezes.
 // Deploy: npx supabase functions deploy portal-responder --no-verify-jwt   (só aceita o token interno)
 import { supabaseAdmin } from "../_shared/supabaseAdmin.ts";
 import { chamarClaude } from "../_shared/anthropic.ts";
 import { montarHistoricoWpp } from "../_shared/historico-wpp.ts";
 import { ehRespostaAutomatica } from "../_shared/resposta-automatica.ts";
-import { chamarPortal, chaveTelefone, contatoDoPortal, MODELO_PORTAL, NOME_ROBO_PORTAL } from "../_shared/portal.ts";
+import { chamarPortal, chaveTelefone, contatoDoPortal, MODELO_PIX_EM_ABERTO, MODELO_PORTAL, NOME_ROBO_PORTAL } from "../_shared/portal.ts";
+import { NOME_TABELA_LEADS, NOME_TABELA_MENSAGENS } from "../_shared/supabaseAdmin.ts";
+import { temTagNaoContatar } from "../_shared/preferencia-contato.ts";
 import { GRAPH_VERSION, PHONE_ID_PADRAO, TOKEN_PADRAO } from "../_shared/whatsapp-numeros.ts";
 
 const ANTHROPIC_API_KEY = Deno.env.get("ANTHROPIC_API_KEY");
@@ -37,6 +53,8 @@ const TEXTO_ATENDENTE = "Certo! Um atendente vai te responder aqui em breve. �
 // Imagem, figurinha, vídeo ou documento sem legenda (01/12/2026, caso Giselle): o robô não lê imagem. Antes chamava o
 // atendente na hora; agora pede a descrição por escrito. Se a pessoa manda outra mídia depois disso, chama o atendente.
 const TEXTO_MIDIA = "Sou o atendente virtual do Portal e não consigo ver imagens nem arquivos. Pode me escrever o que aparece na tela ou qual é a sua dúvida? Assim eu te ajudo por aqui. 🙂";
+// Resposta ao botão "Não vou pagar este" (texto aprovado pelo dono, 02/12/2026).
+const TEXTO_NAO_VOU_PAGAR = "Tudo bem! Esse Pix vai vencer sozinho, não precisa fazer nada. Quando quiser pagar, é só pedir um novo por aqui ou pelo Portal.";
 const TEXTO_NAO_ENCONTRADO = "Olá! Não encontrei seu cadastro no Portal do Aluno por este número de WhatsApp. Vou chamar alguém da equipe para te ajudar por aqui, tudo bem? Um atendente vai te responder em breve. 🙏";
 
 function json(body: unknown, status = 200) {
@@ -51,8 +69,10 @@ function reais(v: number): string {
 const semAcento = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
 
 /** Botões do modelo (e textos equivalentes curtos). */
-function intencaoDireta(texto: string, tipo: string): "pix" | "atendente" | null {
+function intencaoDireta(texto: string, tipo: string): "pix" | "atendente" | "nao_vou_pagar" | null {
     const t = semAcento(texto);
+    // Botão do aviso de Pix em aberto (02/12/2026). Vem antes do "pix" por segurança, caso o texto do botão mude.
+    if (/^nao vou pagar( este)?$/.test(t) || (tipo === "botao" && /nao vou pagar/.test(t))) return "nao_vou_pagar";
     if (/^(receber )?(o )?codigo (do )?pix$/.test(t) || (tipo === "botao" && /pix/.test(t))) return "pix";
     if (/^falar com (um |o |a )?atendente$/.test(t) || (tipo === "botao" && /atendente/.test(t))) return "atendente";
     return null;
@@ -98,7 +118,7 @@ async function avisarAdmin(texto: string): Promise<void> {
 
 /* DECISÕES */
 
-type Plano = { acao: "pix" | "atendente" | "responder" | "nada"; mensagens: string[]; motivo?: string; status: string; detalhe?: unknown };
+type Plano = { acao: "pix" | "atendente" | "responder" | "nada" | "nao_vou_pagar"; mensagens: string[]; motivo?: string; status: string; detalhe?: unknown };
 
 /** Pix pelo Portal: mês/valor, código sozinho e uma linha final. Sem Pix, explica e (no erro) chama atendente. */
 async function planoPix(telefone: string, pixSimulado?: any): Promise<Plano> {
@@ -123,6 +143,18 @@ async function planoPix(telefone: string, pixSimulado?: any): Promise<Plano> {
         status: "pix_enviado",
         detalhe: { mes: p.mes, valor: p.valor, pendencias: p.pendencias ?? null },
     };
+}
+
+/**
+ * Botão "Não vou pagar este" (02/12/2026): o Portal passa o Pix da Cora pendente mais recente para "expirado" (vence
+ * sozinho, nada é cancelado na Cora). Sem Pix em aberto (já venceu ou já foi pago) a resposta é a mesma. Falha do
+ * Portal ou aluno não encontrado: atendente, como nos outros botões.
+ */
+async function planoNaoVouPagar(telefone: string, simulado?: any): Promise<Plano> {
+    const p = simulado ?? await chamarPortal("/api/crm/pix-nao-vou-pagar", { telefone });
+    if (p?.erro) return { acao: "atendente", mensagens: [], motivo: "\"Não vou pagar este\" falhou no Portal: " + p.erro, status: "nao_vou_pagar_falhou", detalhe: p };
+    if (p?.encontrado === false) return { acao: "atendente", mensagens: [TEXTO_NAO_ENCONTRADO], motivo: "aluno não encontrado no Portal pelo telefone", status: "nao_encontrado" };
+    return { acao: "nao_vou_pagar", mensagens: [TEXTO_NAO_VOU_PAGAR], status: p?.ok ? "nao_vou_pagar" : "nao_vou_pagar_sem_pix", detalhe: { mes: p?.mes ?? null } };
 }
 
 function promptFixo(): string {
@@ -337,6 +369,7 @@ async function responder(chave: string, mensagemId: number | null, esperaSegundo
 
     const telefone = String(ultima.telefone_whatsapp);
     const plano = direta === "pix" ? await planoPix(telefone)
+        : direta === "nao_vou_pagar" ? await planoNaoVouPagar(telefone)
         : direta === "atendente" ? { acao: "atendente" as const, mensagens: [], motivo: "tocou em \"Falar com atendente\"", status: "pediu_atendente" }
         : await planoClaude(telefone, h.texto);
 
@@ -364,7 +397,10 @@ async function simular(corpo: any) {
     // No teste o Pix de verdade (cobrança na Cora) só é gerado com pix_real=true; sem isso usa `pix` ou um Pix fictício.
     const pixDoTeste = corpo.pix_real === true ? undefined
         : (corpo.pix ?? { encontrado: true, emDia: false, mes: "dezembro/2026", valor: 150, pix: "00020126580014br.gov.bcb.pix-TESTE-NAO-PAGAR", pendencias: 0 });
+    // "Não vou pagar este" no teste não muda nada no Portal (só com nao_vou_pagar_real=true).
+    const naoVouPagarDoTeste = corpo.nao_vou_pagar_real === true ? undefined : (corpo.nao_vou_pagar ?? { encontrado: true, ok: true, mes: "dezembro/2026" });
     const plano: Plano = direta === "pix" ? await planoPix(telefone, pixDoTeste)
+        : direta === "nao_vou_pagar" ? await planoNaoVouPagar(telefone, naoVouPagarDoTeste)
         : direta === "atendente" ? { acao: "atendente", mensagens: [], motivo: "tocou em \"Falar com atendente\"", status: "pediu_atendente" }
         : await planoClaude(telefone, conversa, corpo.aluno, pixDoTeste);
     const mensagens = plano.acao === "atendente" && !plano.mensagens.length ? [TEXTO_ATENDENTE] : plano.mensagens;
@@ -400,26 +436,186 @@ const DEFINICAO_MODELO = {
     ],
 };
 
-async function criarModelo() {
+// Aviso de Pix em aberto (02/12/2026, texto e botões aprovados pelo dono). As duas respostas rápidas juntas e o link
+// por último (a Meta recusa QUICK_REPLY, URL, QUICK_REPLY; ver DEFINICAO_MODELO).
+const DEFINICAO_MODELO_PIX = {
+    name: MODELO_PIX_EM_ABERTO,
+    language: "pt_BR",
+    category: "UTILITY",
+    components: [
+        {
+            type: "BODY",
+            text: "Olá, {{1}}! O Pix da sua contribuição de {{2}} ({{3}}) ainda está em aberto e vale até {{4}}. Se já pagou, pode desconsiderar.",
+            example: { body_text: [["Maria", "dezembro", "R$ 150,00", "04/12"]] },
+        },
+        {
+            type: "BUTTONS",
+            buttons: [
+                { type: "QUICK_REPLY", text: "Receber código Pix" },
+                { type: "QUICK_REPLY", text: "Não vou pagar este" },
+                { type: "URL", text: "Pagar pelo Portal", url: "https://aluno.acropolebrasil.com.br/pagar" },
+            ],
+        },
+    ],
+};
+
+function textoModeloPix(nome: string, mes: string, valor: string, validade: string) {
+    return `Olá, ${nome}! O Pix da sua contribuição de ${mes} (${valor}) ainda está em aberto e vale até ${validade}. Se já pagou, pode desconsiderar.`;
+}
+
+async function criarModelo(definicao: { name: string } = DEFINICAO_MODELO) {
     const conta = Deno.env.get("WHATSAPP_WABA_ID");
     if (!conta) return { ok: false, erro: "WHATSAPP_WABA_ID não configurado" };
     const r = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${conta}/message_templates`, {
-        method: "POST", headers: { Authorization: `Bearer ${TOKEN_PADRAO}`, "Content-Type": "application/json" }, body: JSON.stringify(DEFINICAO_MODELO),
+        method: "POST", headers: { Authorization: `Bearer ${TOKEN_PADRAO}`, "Content-Type": "application/json" }, body: JSON.stringify(definicao),
     }).then((x) => x.json()).catch((e) => ({ error: { message: String(e) } }));
     await supabaseAdmin.from("log_atividade").insert({
-        filial: "GLOBAL", acao: "modelo_whatsapp_criado", autor: "portal-responder", pessoa_ids: [], detalhes: { conta, nome: MODELO_PORTAL, resposta: r },
+        filial: "GLOBAL", acao: "modelo_whatsapp_criado", autor: "portal-responder", pessoa_ids: [], detalhes: { conta, nome: definicao.name, resposta: r },
     }).then(() => {}, () => {});
     if (r?.error) return { ok: false, erro: String(r.error.error_user_msg || r.error.message), detalhe: r.error };
     return { ok: true, id: r.id, status: r.status, categoria: r.category };
 }
 
-async function statusModelo() {
+async function statusModelo(nome: string = MODELO_PORTAL) {
     const conta = Deno.env.get("WHATSAPP_WABA_ID");
-    const r = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${conta}/message_templates?name=${MODELO_PORTAL}&fields=name,status,category,language,rejected_reason,quality_score,components`, {
+    const r = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${conta}/message_templates?name=${nome}&fields=name,status,category,language,rejected_reason,quality_score,components`, {
         headers: { Authorization: `Bearer ${TOKEN_PADRAO}` },
     }).then((x) => x.json()).catch((e) => ({ error: { message: String(e) } }));
     if (r?.error) return { ok: false, erro: String(r.error.message) };
     return { ok: true, modelos: (r.data || []).map((t: any) => ({ nome: t.name, status: t.status, categoria: t.category, idioma: t.language, motivo: t.rejected_reason, qualidade: t.quality_score?.score })) };
+}
+
+/* AVISO DE PIX EM ABERTO (02/12/2026) */
+
+const NOME_ENVIO_AVISO_PIX = "Aviso automático do Portal";
+
+function horaBrasilia(d = new Date()): number {
+    return Number(new Intl.DateTimeFormat("en-GB", { timeZone: "America/Sao_Paulo", hour: "2-digit", hourCycle: "h23" }).format(d));
+}
+
+/**
+ * Criação única do modelo: só se nunca houve registro "modelo_whatsapp_criado" com este nome (com ou sem erro da Meta).
+ * Se o registro não puder ser lido, não cria (melhor esperar a próxima rodada do que criar em duplicidade).
+ */
+async function garantirModeloPix(): Promise<string> {
+    const { data, error } = await supabaseAdmin.from("log_atividade").select("id")
+        .eq("acao", "modelo_whatsapp_criado").eq("detalhes->>nome", MODELO_PIX_EM_ABERTO).limit(1);
+    if (error) return "registro ilegível: " + error.message;
+    if (data && data.length) return "já criado";
+    const r: any = await criarModelo(DEFINICAO_MODELO_PIX);
+    if (!r.ok) {
+        // criarModelo já gravou o registro (não repete). Sem WABA_ID nada foi gravado: grava aqui para não tentar em loop.
+        if (r.erro === "WHATSAPP_WABA_ID não configurado") {
+            await supabaseAdmin.from("log_atividade").insert({
+                filial: "GLOBAL", acao: "modelo_whatsapp_criado", autor: "portal-responder", pessoa_ids: [], detalhes: { nome: MODELO_PIX_EM_ABERTO, resposta: { error: { message: r.erro } } },
+            }).then(() => {}, () => {});
+        }
+        await avisarAdmin(`⚠️ *Portal do Aluno — modelo do WhatsApp*\nA Meta não aceitou o modelo ${MODELO_PIX_EM_ABERTO} (aviso de Pix em aberto): ${String(r.erro).slice(0, 300)}\nO sistema NÃO vai tentar de novo sozinho. Depois de corrigir, crie à mão: portal-responder {acao:"criar_modelo", modelo:"pix"}.`);
+        return "criação recusada: " + r.erro;
+    }
+    await avisarAdmin(`📝 *Portal do Aluno — modelo do WhatsApp*\nModelo ${MODELO_PIX_EM_ABERTO} (aviso de Pix em aberto) enviado à Meta: ${r.status || "PENDING"}. Os avisos começam sozinhos quando ele for aprovado.`);
+    return "criado: " + (r.status || "PENDING");
+}
+
+/** Modelo aprovado? Guarda a última consulta em log_atividade: consulta a Meta a cada 30 min (6 h se já aprovado). */
+async function modeloPixAprovado(): Promise<boolean> {
+    const { data: ultimo } = await supabaseAdmin.from("log_atividade").select("detalhes, criado_em")
+        .eq("acao", "modelo_whatsapp_status").eq("detalhes->>nome", MODELO_PIX_EM_ABERTO)
+        .order("criado_em", { ascending: false }).limit(1).maybeSingle();
+    const aprovado = ultimo?.detalhes?.status === "APPROVED";
+    const idade = ultimo?.criado_em ? Date.now() - new Date(ultimo.criado_em).getTime() : Infinity;
+    if (idade < (aprovado ? 6 * 3600_000 : 30 * 60_000)) return aprovado;
+    const r: any = await statusModelo(MODELO_PIX_EM_ABERTO);
+    const m = r.ok ? (r.modelos || []).find((x: any) => x.nome === MODELO_PIX_EM_ABERTO && (x.idioma || "pt_BR") === "pt_BR") : null;
+    const status = r.ok ? String(m?.status || "NAO_EXISTE") : "DESCONHECIDO";
+    // Falha na consulta: mantém o último status conhecido (aprovado continua aprovado) e consulta de novo depois.
+    const valeComo = status === "DESCONHECIDO" && aprovado ? "APPROVED" : status;
+    await supabaseAdmin.from("log_atividade").insert({
+        filial: "GLOBAL", acao: "modelo_whatsapp_status", autor: "portal-responder", pessoa_ids: [],
+        detalhes: { nome: MODELO_PIX_EM_ABERTO, status: valeComo, erro: r.ok ? null : r.erro, motivo: m?.motivo ?? null },
+    }).then(() => {}, () => {});
+    return valeComo === "APPROVED";
+}
+
+/** Cadastro do CRM onde a mensagem fica registrada e "Não Contatar" (mesma regra do portal-disparo). */
+async function cadastroDoTelefone(chave: string): Promise<{ pid: string | null; filial: string | null; naoContatar: boolean }> {
+    const { data } = await supabaseAdmin.from(NOME_TABELA_MENSAGENS).select('"pessoaIdentificador", filial')
+        .eq("chave_telefone", chave).not("pessoaIdentificador", "is", null).order("criado_em", { ascending: false }).limit(1).maybeSingle();
+    const pid = data?.pessoaIdentificador ?? null;
+    let naoContatar = false;
+    if (pid) {
+        const { data: lead } = await supabaseAdmin.from(NOME_TABELA_LEADS).select("tags").eq("pessoaIdentificador", pid).maybeSingle();
+        naoContatar = !!(lead && temTagNaoContatar(lead.tags));
+    }
+    return { pid, filial: data?.filial ?? null, naoContatar };
+}
+
+type ItemAvisoPix = { chargeId: string; chave: string; telefone: string; primeiroNome: string; mes: string; valor: string; validade: string };
+
+/** Envia o modelo a um item e grava em mensagens_whatsapp (seção Portal; os tiques vêm pelo webhook). */
+async function enviarAvisoPix(it: ItemAvisoPix, cad: { pid: string | null; filial: string | null }): Promise<Envio> {
+    const params = [it.primeiroNome, it.mes, it.valor, it.validade];
+    let resp: Response, j: any;
+    try {
+        resp = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_ID_PADRAO}/messages`, {
+            method: "POST", headers: { Authorization: `Bearer ${TOKEN_PADRAO}`, "Content-Type": "application/json" },
+            body: JSON.stringify({
+                messaging_product: "whatsapp", to: it.telefone, type: "template",
+                template: { name: MODELO_PIX_EM_ABERTO, language: { code: "pt_BR" }, components: [{ type: "body", parameters: params.map((t) => ({ type: "text", text: t })) }] },
+            }),
+            signal: AbortSignal.timeout(15_000),
+        });
+        j = await resp.json().catch(() => ({}));
+    } catch (e) {
+        return { ok: false, erro: "falha de rede: " + String(e) };
+    }
+    const registro = {
+        pessoaIdentificador: cad.pid, telefone_whatsapp: it.telefone, filial: cad.filial, direcao: "saida", tipo: "template",
+        corpo_texto: textoModeloPix(it.primeiroNome, it.mes, it.valor, it.validade), phone_number_id_meta: PHONE_ID_PADRAO,
+        atendente_nome: NOME_ENVIO_AVISO_PIX,
+    };
+    const extra = { template_nome: MODELO_PIX_EM_ABERTO, template_idioma: "pt_BR", template_params: params, portal_charge_id: it.chargeId };
+    if (!resp.ok || j?.error) {
+        await supabaseAdmin.from(NOME_TABELA_MENSAGENS).insert({ ...registro, wa_status: "falhou", wa_status_erro: j?.error ?? { message: "erro desconhecido" }, payload_bruto: { ...j, ...extra } });
+        return { ok: false, erro: String(j?.error?.error_user_msg || j?.error?.message || `HTTP ${resp.status}`) };
+    }
+    await supabaseAdmin.from(NOME_TABELA_MENSAGENS).insert({ ...registro, wa_message_id: j.messages?.[0]?.id, wa_status: "enviado", payload_bruto: { ...j, ...extra } });
+    return { ok: true };
+}
+
+/**
+ * Rodada do aviso (cron): só das 9h às 20h e com o modelo aprovado. As cobranças que o Portal devolve já estão
+ * reservadas lá (um aviso por cobrança, mesmo se o envio falhar); quem está em portal_nao_contatar ou com
+ * "Não Contatar" no cadastro do CRM é pulado. Falhas ficam em log_atividade (portal_aviso_pix_falhas).
+ */
+async function rodadaAvisoPix(prazo: number) {
+    const h = horaBrasilia();
+    if (h < 9 || h >= 20) return { pulado: "fora das 9h-20h" };
+    if (!(await modeloPixAprovado())) return { pulado: "modelo ainda não aprovado" };
+    if (Date.now() > prazo) return { pulado: "sem tempo nesta rodada" };
+    const r = await chamarPortal("/api/crm/pix-em-aberto", { limite: 20 });
+    if (r?.erro) return { erro: "Portal: " + r.erro };
+    const itens: ItemAvisoPix[] = Array.isArray(r?.itens) ? r.itens : [];
+    if (!itens.length) return { enviados: 0 };
+    const { data: fora } = await supabaseAdmin.from("portal_nao_contatar").select("chave").in("chave", itens.map((i) => i.chave));
+    const semContato = new Set((fora || []).map((x: any) => x.chave));
+    let enviados = 0, pulados = 0;
+    const falhas: string[] = [];
+    for (const it of itens) {
+        if (semContato.has(it.chave)) { pulados++; continue; }
+        const cad = await cadastroDoTelefone(it.chave);
+        if (cad.naoContatar) { pulados++; continue; }
+        // Passou do prazo da rodada: as que sobram já foram reservadas no Portal e ficam sem aviso (registradas abaixo).
+        if (Date.now() > prazo) { falhas.push(`${it.chargeId}: sem tempo na rodada`); continue; }
+        const e = await enviarAvisoPix(it, cad);
+        if (e.ok) enviados++; else falhas.push(`${it.chargeId}: ${String(e.erro).slice(0, 120)}`);
+    }
+    if (falhas.length) {
+        await supabaseAdmin.from("log_atividade").insert({
+            filial: "GLOBAL", acao: "portal_aviso_pix_falhas", autor: "portal-responder", pessoa_ids: [], detalhes: { falhas: falhas.slice(0, 30) },
+        }).then(() => {}, () => {});
+    }
+    return { enviados, pulados, falhas: falhas.length };
 }
 
 Deno.serve(async (req) => {
@@ -429,18 +625,29 @@ Deno.serve(async (req) => {
     try { corpo = await req.json(); } catch { /* */ }
     try {
         if (corpo.acao === "simular") return json({ ok: true, ...(await simular(corpo)) });
-        if (corpo.acao === "criar_modelo") return json(await criarModelo());
-        if (corpo.acao === "status_modelo") return json(await statusModelo());
+        if (corpo.acao === "criar_modelo") return json(await criarModelo(corpo.modelo === "pix" ? DEFINICAO_MODELO_PIX : DEFINICAO_MODELO));
+        if (corpo.acao === "status_modelo") return json(await statusModelo(corpo.modelo === "pix" ? MODELO_PIX_EM_ABERTO : MODELO_PORTAL));
+        // Cron próprio do aviso de Pix (migracao_portal_aviso_pix.sql, a cada 5 min das 9h às 20h): o cron de sempre só
+        // chama esta função quando há conversa esperando, então a criação única e o envio também rodam aqui.
+        if (corpo.acao === "aviso_pix") {
+            const modeloPix = await garantirModeloPix();
+            return json({ ok: true, modeloPix, avisoPix: await rodadaAvisoPix(Date.now() + 90_000) });
+        }
         if (corpo.chave && corpo.mensagem_id) return json({ ok: true, ...(await responder(String(corpo.chave), Number(corpo.mensagem_id), ESPERA_TEXTO_SEGUNDOS)) });
-        const { data: aguardando, error } = await supabaseAdmin.rpc("portal_conversas_aguardando", { p_espera_segundos: 20, p_limite: 8 });
-        if (error) return json({ ok: false, erro: error.message }, 500);
         const prazo = Date.now() + 110_000;
+        // Rodada do cron (02/12/2026): modelo do aviso de Pix (criação única) e envio dos avisos, com no máximo ~40 s.
+        // No minuto múltiplo de 5 quem faz isso é o cron próprio ({acao:"aviso_pix"}): não roda os dois juntos.
+        const minutoDoAviso = new Date().getUTCMinutes() % 5 === 0;
+        const modeloPix = minutoDoAviso ? "no cron próprio" : await garantirModeloPix().catch((e) => "erro: " + String((e as Error).message || e));
+        const avisoPix = minutoDoAviso ? { pulado: "no cron próprio" } : await rodadaAvisoPix(Date.now() + 40_000).catch((e) => ({ erro: String((e as Error).message || e) }));
+        const { data: aguardando, error } = await supabaseAdmin.rpc("portal_conversas_aguardando", { p_espera_segundos: 20, p_limite: 8 });
+        if (error) return json({ ok: false, erro: error.message, modeloPix, avisoPix }, 500);
         const feitos = [];
         for (const a of aguardando || []) {
             if (Date.now() > prazo) break;
             feitos.push(await responder(a.chave, a.mensagem_id, 0));
         }
-        return json({ ok: true, feitos });
+        return json({ ok: true, feitos, modeloPix, avisoPix });
     } catch (e) {
         console.error(e);
         return json({ ok: false, erro: String((e as Error).message || e) }, 500);

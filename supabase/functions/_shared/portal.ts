@@ -7,6 +7,8 @@ import { supabaseAdmin } from "./supabaseAdmin.ts";
 
 export const NOME_ROBO_PORTAL = "Robô do Portal";
 export const MODELO_PORTAL = "portal_contribuicao_disponivel";
+// Aviso de Pix da contribuição em aberto (02/12/2026): criado e enviado pelo portal-responder (rodada do cron).
+export const MODELO_PIX_EM_ABERTO = "portal_pix_em_aberto";
 
 /** DDD + 8 últimos dígitos: casa número com e sem o 9º dígito e com ou sem o 55. */
 export function chaveTelefone(t: string | null | undefined): string | null {

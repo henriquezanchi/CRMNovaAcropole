@@ -11742,6 +11742,18 @@ não misturar com os casos das outras campanhas".
   como "Robô do Portal". Ações de teste: `{acao:"simular", admin:true|telefone, texto|botao, aluno?, pix?,
   pix_real?, enviar_admin?}` (sem `pix_real` nunca gera Pix de verdade), `criar_modelo`, `status_modelo`.
   Chamar por SQL: `select executar_portal_responder('{"acao":"status_modelo"}')` e ler `net._http_response`.
+- **Aviso de Pix em aberto** (02/12/2026, autorizado pelo dono; `portal-responder`): modelo `portal_pix_em_aberto`
+  (UTILITY, pt_BR; "Olá, {{1}}! O Pix da sua contribuição de {{2}} ({{3}}) ainda está em aberto e vale até {{4}}. Se já
+  pagou, pode desconsiderar."; botões Receber código Pix / Não vou pagar este / link Pagar pelo Portal). Criado UMA vez
+  sozinho (registro `log_atividade` acao `modelo_whatsapp_criado`, detalhes.nome; recusa da Meta não repete, avisa o
+  admin). Envio das 9h às 20h com o modelo APPROVED (status em `log_atividade` acao `modelo_whatsapp_status`, Meta
+  consultada a cada 30 min / 6 h se aprovado): `POST /api/crm/pix-em-aberto` do Portal devolve e RESERVA até 20
+  cobranças (um aviso por cobrança), pula `portal_nao_contatar` e "Não Contatar", grava em `mensagens_whatsapp` como
+  "Aviso automático do Portal". Botão "Não vou pagar este" → `POST /api/crm/pix-nao-vou-pagar` (Portal marca a
+  cobrança como substituída; nada é cancelado na Cora, R$ 0,30) e responde o texto aprovado, sem atendente. Disparo:
+  `{acao:"aviso_pix"}` pelo cron `portal-aviso-pix` (`migracao_portal_aviso_pix.sql`, a cada 5 min 12h-22h UTC) e
+  na rodada `{}` de sempre (fora dos minutos múltiplos de 5). Teste do botão: `{acao:"simular", admin:true,
+  botao:"Não vou pagar este"}` (sem `nao_vou_pagar_real` não muda nada no Portal).
 - **`whatsapp-send`**: `{telefoneWhatsapp, portal:true}` envia pelo telefone para aluno de `portal_contatos` (texto,
   anexos, reação e só o modelo `portal_contribuicao_disponivel`); fora do modelo exige mensagem recebida em 24 h pela
   chave; grava no cadastro do CRM da última mensagem com cadastro daquele telefone. Qualquer envio de PESSOA
