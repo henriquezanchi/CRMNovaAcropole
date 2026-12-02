@@ -11985,3 +11985,21 @@ Cidade Jardim começaram em 03/08 e 27/08).
 - Celular (≤760px, `css/style.css` no fim): topo do CRM numa linha só; com conversa aberta no WhatsApp o topo e o menu
   somem; etiquetas/robô/sugestão de IA/lembrete atrás do botão "Etiquetas e robô" (`alternarDetalhesConversaWpp()`,
   só aparece no celular); caixa da sugestão da IA com até 38% da tela.
+
+## Chamados do Portal e gaveta de concluídos (02/12/2026)
+
+Pedido do dono: guardar um atendimento do Portal "na gaveta", marcando como concluído, com índices de chamados.
+- `migracao_portal_chamados.sql` (AINDA NÃO RODADA; só acrescenta objetos): tabela `portal_chamados` (id, chave,
+  aberto_em, origem, atendente_nome, concluido_em, concluido_por, nota; RLS com leitura aberta; realtime), índice único
+  parcial = no máximo 1 chamado aberto por chave. Abertura sem mexer em Edge Function: gatilho
+  `tg_portal_chamado_atendimento` em `portal_atendimentos` (pediu_atendente_em preenchido → 'pediu atendente';
+  bot_ligado true→false com atendente_nome → 'equipe') e gatilho `tg_portal_chamado_mensagem` em `mensagens_whatsapp`
+  (mensagem recebida mais nova que a última conclusão, sem chamado aberto → 'mensagem', a conversa sai da gaveta).
+  Os gatilhos engolem erro (WARNING): nunca impedem gravar a mensagem. Rpcs `portal_chamado_concluir(chave, autor,
+  nota)` (sem chamado aberto, abre e conclui), `portal_chamado_reabrir(chave, autor)` (reabre o último), 
+  `portal_chamados_indices('hoje'|'7d'|'mes')` (realizados = abertos no período, em aberto agora, concluídos no
+  período; horário de Brasília), view `vw_portal_chamado_estado` (na_gaveta). Carga inicial: robô desligado com
+  pediu_atendente_em nos últimos 7 dias. Concluir NÃO liga nem desliga o robô.
+- Tela (`js/whatsapp-portal.js`): índices no topo da seção Portal com período Hoje/7 dias/Mês (padrão Mês), abas
+  "Conversas" e "Gaveta (concluídos)", botão "Concluir" (ou "Reabrir" na gaveta) no cabeçalho da conversa, chips
+  "Chamado aberto"/"Concluído". Sem a migração no banco, nada disso aparece e a lista fica como antes.

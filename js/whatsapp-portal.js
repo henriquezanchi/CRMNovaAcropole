@@ -20,6 +20,17 @@ let wppCanalPortal = null;
 const wppPortalConversasCache = new Map(); // chave -> linha de vw_portal_conversas
 let wppPortalFiliais = null; // código do Mercúrio (portal_contatos.filial) -> nome da filial do CRM
 
+// Chamados (02/12/2026, pedido do dono): cada atendimento humano é um chamado (portal_chamados,
+// migracao_portal_chamados.sql). Botão "Concluir" fecha o chamado e guarda a conversa na "Gaveta (concluídos)";
+// se a pessoa escrever de novo, o banco abre outro chamado e a conversa sai da gaveta sozinha.
+// Índices no topo pela rpc portal_chamados_indices. Sem a migração aplicada, nada disso aparece (lista como antes).
+let wppPortalVista = 'abertos'; // 'abertos' | 'gaveta'
+let wppPortalPeriodo = 'mes'; // 'hoje' | '7d' | 'mes'
+let wppPortalChamadosOk = false; // tabela/view existe no banco
+const wppPortalChamados = new Map(); // chave -> linha de vw_portal_chamado_estado
+let wppCanalPortalChamados = null;
+const ROTULO_PERIODO_PORTAL = { hoje: 'Hoje', '7d': '7 dias', mes: 'Mês' };
+
 function usuarioEhAdminPortal() {
     const u = typeof usuarioLogado === 'function' ? usuarioLogado() : null;
     return !!(u && u.ehAdmin);
@@ -74,6 +85,101 @@ function iniciarEscutaPortalWpp() {
             }
         })
         .subscribe();
+}
+
+// Canal separado: só liga depois de confirmar que a tabela existe (não atrapalha o canal de portal_atendimentos).
+function iniciarEscutaChamadosPortalWpp() {
+    if (wppCanalPortalChamados || !wppPortalChamadosOk) return;
+    wppCanalPortalChamados = window.supabaseClient
+        .channel('wpp-portal-chamados')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'portal_chamados' }, () => {
+            if (wppSecaoAtual === 'portal') agendarAtualizacaoListaWpp();
+        })
+        .subscribe();
+}
+
+async function carregarChamadosPortalWpp() {
+    const linhas = [];
+    for (let inicio = 0; ; inicio += 1000) {
+        const { data, error } = await window.supabaseClient.from('vw_portal_chamado_estado').select('*').order('chave').range(inicio, inicio + 999);
+        if (error) { wppPortalChamadosOk = false; wppPortalChamados.clear(); return; }
+        linhas.push(...(data || []));
+        if (!data || data.length < 1000) break;
+    }
+    wppPortalChamadosOk = true;
+    wppPortalChamados.clear();
+    linhas.forEach(l => wppPortalChamados.set(l.chave, l));
+    iniciarEscutaChamadosPortalWpp();
+}
+
+async function carregarIndicesPortalWpp() {
+    if (!wppPortalChamadosOk) return null;
+    const { data, error } = await window.supabaseClient.rpc('portal_chamados_indices', { p_periodo: wppPortalPeriodo });
+    if (error) return null;
+    return Array.isArray(data) ? data[0] : data;
+}
+
+function htmlIndicesPortal(ind, nAbertas, nGaveta) {
+    if (!wppPortalChamadosOk) return '';
+    const n = v => Number(v || 0).toLocaleString('pt-BR');
+    const periodo = Object.entries(ROTULO_PERIODO_PORTAL).map(([k, r]) =>
+        `<button type="button" class="${k === wppPortalPeriodo ? 'ativo' : ''}" aria-pressed="${k === wppPortalPeriodo}" onclick="trocarPeriodoPortalWpp('${k}')">${r}</button>`).join('');
+    return `<div class="wpp-portal-chamados">
+        ${ind ? `<div class="wpp-portal-indices">
+            <div class="wpp-portal-indice" title="Chamados abertos no período"><strong>${n(ind.realizados)}</strong><span>Atendimentos realizados</span></div>
+            <div class="wpp-portal-indice aberto" title="Chamados em aberto agora (qualquer data)"><strong>${n(ind.em_aberto)}</strong><span>Em aberto</span></div>
+            <div class="wpp-portal-indice concluido" title="Chamados concluídos no período"><strong>${n(ind.concluidos)}</strong><span>Concluídos</span></div>
+        </div>` : ''}
+        <div class="wpp-portal-filtros">
+            <div class="wpp-portal-abas" role="group" aria-label="Conversas">
+                <button type="button" class="${wppPortalVista === 'abertos' ? 'ativo' : ''}" aria-pressed="${wppPortalVista === 'abertos'}" onclick="trocarVistaPortalWpp('abertos')">Conversas (${n(nAbertas)})</button>
+                <button type="button" class="${wppPortalVista === 'gaveta' ? 'ativo' : ''}" aria-pressed="${wppPortalVista === 'gaveta'}" onclick="trocarVistaPortalWpp('gaveta')"><i class="fa-solid fa-box-archive"></i> Gaveta (concluídos) (${n(nGaveta)})</button>
+            </div>
+            <div class="wpp-portal-periodo" role="group" aria-label="Período dos índices">${periodo}</div>
+        </div>
+    </div>`;
+}
+
+function trocarVistaPortalWpp(vista) {
+    if (vista === wppPortalVista) return;
+    wppPortalVista = vista;
+    agendarAtualizacaoListaWpp();
+}
+
+function trocarPeriodoPortalWpp(periodo) {
+    if (periodo === wppPortalPeriodo) return;
+    wppPortalPeriodo = periodo;
+    agendarAtualizacaoListaWpp();
+}
+
+function portalNaGaveta(chave) {
+    return !!(wppPortalChamadosOk && wppPortalChamados.get(chave)?.na_gaveta);
+}
+
+function autorPortalWpp() {
+    return (typeof usuarioLogado === 'function' && usuarioLogado()?.nome) || obterNomeAtendente() || 'Equipe CRM';
+}
+
+async function concluirChamadoPortal(chave, botao) {
+    if (botao) botao.disabled = true;
+    const { error } = await window.supabaseClient.rpc('portal_chamado_concluir', { p_chave: chave, p_autor: autorPortalWpp(), p_nota: null });
+    if (botao) botao.disabled = false;
+    if (error) { avisar('Não foi possível concluir: ' + error.message); return; }
+    wppPortalChamados.set(chave, { ...(wppPortalChamados.get(chave) || { chave }), aberto_id: null, na_gaveta: true, ultimo_concluido_em: new Date().toISOString(), ultimo_concluido_por: autorPortalWpp() });
+    avisar('Atendimento concluído e guardado na gaveta.');
+    renderizarCabecalhoPortal(chave);
+    agendarAtualizacaoListaWpp();
+}
+
+async function reabrirChamadoPortal(chave, botao) {
+    if (botao) botao.disabled = true;
+    const { error } = await window.supabaseClient.rpc('portal_chamado_reabrir', { p_chave: chave, p_autor: autorPortalWpp() });
+    if (botao) botao.disabled = false;
+    if (error) { avisar('Não foi possível reabrir: ' + error.message); return; }
+    wppPortalChamados.set(chave, { ...(wppPortalChamados.get(chave) || { chave }), na_gaveta: false });
+    avisar('Atendimento reaberto.');
+    renderizarCabecalhoPortal(chave);
+    agendarAtualizacaoListaWpp();
 }
 
 // Conversas que estão na seção Portal saem da lista geral (cadastro do CRM e "não identificados"). Cache de 1 min.
@@ -134,12 +240,26 @@ function htmlConversaPortal(c) {
                     ${c.matricula ? `<div style="font-size:9px; color:var(--text-muted);">Matr. ${escapeHTML(c.matricula)}</div>` : ''}
                     ${c.pediu_atendente_em && !c.bot_ligado ? '<span class="wpp-portal-badge-atendente" title="Pediu para falar com uma pessoa">🙋 Pediu atendente</span>' : ''}
                     <span class="wpp-portal-chip ${c.bot_ligado ? 'ligado' : ''}" title="Robô do Portal nesta conversa">🤖 ${c.bot_ligado ? 'Robô' : 'Humano'}</span>
+                    ${htmlChipChamadoPortal(c.chave)}
                 </div>
                 ${htmlTimerJanelaWpp(c.ultima_mensagem_em ? { ultima_direcao: c.ultima_direcao, ultima_mensagem_em: c.ultima_mensagem_em } : null)}
             </div>
             <time class="wpp-contact-hora">${escapeHTML(horaListaPortal(c.ultima_mensagem_em))}</time>
             ${naoLida ? '<div class="wpp-contact-nao-lida-dot"></div>' : ''}
         </div>`;
+}
+
+function dataCurtaPortal(iso) {
+    return iso ? new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+}
+
+function htmlChipChamadoPortal(chave) {
+    if (!wppPortalChamadosOk) return '';
+    const e = wppPortalChamados.get(chave);
+    if (!e) return '';
+    if (e.na_gaveta) return `<span class="wpp-portal-chip concluido" title="Concluído${e.ultimo_concluido_por ? ' por ' + escapeHTML(e.ultimo_concluido_por) : ''}">✔ Concluído ${escapeHTML(dataCurtaPortal(e.ultimo_concluido_em))}</span>`;
+    if (e.aberto_id) return `<span class="wpp-portal-chip aberto" title="Chamado aberto em ${escapeHTML(dataCurtaPortal(e.aberto_em))}${e.aberto_atendente ? ' · ' + escapeHTML(e.aberto_atendente) : ''}">Chamado aberto</span>`;
+    return '';
 }
 
 async function renderizarConversasPortal(filtro, versao) {
@@ -159,7 +279,14 @@ async function renderizarConversasPortal(filtro, versao) {
         if (!data || data.length < 500) break;
     }
     conversas.forEach(c => wppPortalConversasCache.set(c.chave, c));
-    const filtradas = conversas.filter(c => !termo || String(c.nome || '').toLowerCase().includes(termo) || String(c.matricula || '').includes(termo));
+    // Chamados e índices: se a migração ainda não estiver no banco, seguem vazios e a lista fica como antes.
+    await carregarChamadosPortalWpp().catch(() => { wppPortalChamadosOk = false; });
+    const indices = await carregarIndicesPortalWpp().catch(() => null);
+    if (versao !== versaoListaWpp) return;
+    const nGaveta = conversas.filter(c => portalNaGaveta(c.chave)).length;
+    const nAbertas = conversas.length - nGaveta;
+    const daVista = conversas.filter(c => !wppPortalChamadosOk || (wppPortalVista === 'gaveta') === portalNaGaveta(c.chave));
+    const filtradas = daVista.filter(c => !termo || String(c.nome || '').toLowerCase().includes(termo) || String(c.matricula || '').includes(termo));
     // Quem pediu atendente sobe para o topo.
     filtradas.sort((a, b) => (b.pediu_atendente_em && !b.bot_ligado ? 1 : 0) - (a.pediu_atendente_em && !a.bot_ligado ? 1 : 0));
 
@@ -185,6 +312,7 @@ async function renderizarConversasPortal(filtro, versao) {
             <button type="button" class="btn-toggle" onclick="sincronizarAlunosPortalWpp(this)" title="Busca de novo a lista de alunos no Portal do Aluno (também roda sozinho todo dia às 6h)"><i class="fa-solid fa-rotate"></i> Atualizar alunos</button>
         </span>
     </div>`;
+    html += htmlIndicesPortal(indices, nAbertas, nGaveta);
     html += filtradas.map(htmlConversaPortal).join('');
     if (novos.length) {
         html += `<div style="padding:8px 14px; font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase;">Alunos do Portal sem conversa</div>`;
@@ -198,7 +326,7 @@ async function renderizarConversasPortal(filtro, versao) {
             </div>`).join('');
     }
     if (!filtradas.length && !novos.length) {
-        html += `<div style="padding:16px; font-size:12px; color:var(--text-muted);">${termo ? 'Nenhum aluno encontrado.' : 'Nenhuma conversa do Portal ainda. Quando um aluno do Portal escrever no WhatsApp, a conversa aparece aqui. Para iniciar uma, busque o aluno pelo nome.'}</div>`;
+        html += `<div style="padding:16px; font-size:12px; color:var(--text-muted);">${termo ? 'Nenhum aluno encontrado.' : wppPortalChamadosOk && wppPortalVista === 'gaveta' ? 'A gaveta está vazia. Conversas concluídas aparecem aqui.' : 'Nenhuma conversa do Portal ainda. Quando um aluno do Portal escrever no WhatsApp, a conversa aparece aqui. Para iniciar uma, busque o aluno pelo nome.'}</div>`;
     }
     const rolagem = lista.scrollTop;
     lista.innerHTML = html;
@@ -242,6 +370,9 @@ function renderizarCabecalhoPortal(chave) {
             <input type="checkbox" ${c.bot_ligado ? 'checked' : ''} onchange="alternarRoboPortal('${escapeHTML(chave)}', this.checked, this)">
             <span>${c.bot_ligado ? '🤖 Robô ligado' : '🙋 Robô desligado'}</span>
         </label>
+        ${!wppPortalChamadosOk ? '' : portalNaGaveta(chave)
+            ? `<button class="btn-toggle wpp-portal-reabrir" title="Tira da gaveta e reabre o atendimento" onclick="reabrirChamadoPortal('${escapeHTML(chave)}', this)"><i class="fa-solid fa-box-open"></i> Reabrir</button>`
+            : `<button class="btn-toggle wpp-portal-concluir" title="Marca o atendimento como concluído e guarda a conversa na gaveta. Se a pessoa escrever de novo, ela volta sozinha." onclick="concluirChamadoPortal('${escapeHTML(chave)}', this)"><i class="fa-solid fa-check"></i> Concluir</button>`}
         <button class="icon-btn" title="Buscar nesta conversa" onclick="chatWpp.toggleBuscaConversa()"><i class="fa-solid fa-magnifying-glass"></i></button>
         ${c.pessoaIdentificador ? `<button class="btn-toggle" style="font-size:10px;" title="Abre o cadastro desta pessoa no CRM" onclick="abrirFichaCompletaDoWpp('${escapeHTML(c.pessoaIdentificador)}')"><i class="fa-solid fa-address-card"></i> Cadastro no CRM</button>` : ''}
     `;
@@ -249,7 +380,7 @@ function renderizarCabecalhoPortal(chave) {
 
 async function alternarRoboPortal(chave, ligado, input) {
     if (input) input.disabled = true;
-    const autor = (typeof usuarioLogado === 'function' && usuarioLogado()?.nome) || obterNomeAtendente() || 'Equipe CRM';
+    const autor = autorPortalWpp();
     const { error } = await window.supabaseClient.rpc('portal_definir_robo', { p_chave: chave, p_ligado: !!ligado, p_autor: autor });
     if (input) input.disabled = false;
     if (error) { avisar('Não foi possível mudar o robô: ' + error.message); if (input) input.checked = !ligado; return; }

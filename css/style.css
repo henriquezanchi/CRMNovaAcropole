@@ -1692,6 +1692,21 @@ select:hover { border-color: #b9c7c2; }
 .wpp-portal-topo .btn-toggle { font-size:11px; padding:4px 8px; white-space:nowrap; }
 .wpp-portal-chip { font-size:10px; padding:0 6px; border-radius:8px; background:#f1f5f9; color:#475569; font-weight:600; }
 .wpp-portal-chip.ligado { background:#ccfbf1; color:#0f766e; }
+.wpp-portal-chip.aberto { background:#fef3c7; color:#92400e; }
+.wpp-portal-chip.concluido { background:#dcfce7; color:#166534; }
+/* Chamados do Portal (02/12/2026): índices, abas Conversas/Gaveta e período */
+.wpp-portal-chamados { padding:8px 14px; border-bottom:1px solid #f1f5f9; display:flex; flex-direction:column; gap:8px; }
+.wpp-portal-indices { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; }
+.wpp-portal-indice { border:1px solid var(--border-color); border-radius:8px; padding:6px 8px; display:flex; flex-direction:column; background:#fff; min-width:0; }
+.wpp-portal-indice strong { font-size:18px; line-height:1.1; color:#0f172a; }
+.wpp-portal-indice span { font-size:10px; color:#667781; line-height:1.2; }
+.wpp-portal-indice.aberto strong { color:#b45309; }
+.wpp-portal-indice.concluido strong { color:#15803d; }
+.wpp-portal-filtros { display:flex; flex-wrap:wrap; gap:6px; align-items:center; justify-content:space-between; }
+.wpp-portal-abas, .wpp-portal-periodo { display:flex; gap:2px; background:#f1f5f9; border-radius:8px; padding:2px; }
+.wpp-portal-abas button, .wpp-portal-periodo button { border:0; background:transparent; font-size:11px; padding:4px 8px; border-radius:6px; cursor:pointer; color:#475569; white-space:nowrap; }
+.wpp-portal-abas button.ativo, .wpp-portal-periodo button.ativo { background:#fff; color:#0f766e; font-weight:700; box-shadow:0 1px 2px rgba(0,0,0,.08); }
+.wpp-portal-concluir, .wpp-portal-reabrir { font-size:11px; padding:5px 10px; white-space:nowrap; }
 .wpp-portal-badge-atendente { font-size:10px; padding:1px 7px; border-radius:8px; background:#fee2e2; color:#991b1b; font-weight:700; }
 .wpp-portal-robo { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:600; padding:5px 10px; border-radius:16px; border:1px solid var(--border-color); background:#fff; cursor:pointer; white-space:nowrap; }
 .wpp-portal-robo input { width:16px; height:16px; accent-color:#0f766e; cursor:pointer; }
