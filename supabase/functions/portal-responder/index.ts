@@ -17,7 +17,7 @@
 //   - {acao:"simular", telefone? | admin:true, texto? | botao?, pix?, aluno?, enviar_admin?}: monta a resposta sem
 //     gravar nada; com enviar_admin=true manda o resultado SÓ para o WhatsApp do administrador (teste).
 //   - {acao:"criar_modelo"}: envia à Meta o modelo portal_contribuicao_disponivel (UTILITY, pt_BR, 3 botões).
-//   - {acao:"status_modelo", modelo?:"pix"|"pix_carrinho"}: situação do modelo na Meta.
+//   - {acao:"status_modelo", modelo?:"pix"|"pix_carrinho"|"convite"}: situação do modelo na Meta.
 //
 // Aviso de Pix em aberto (02/12/2026, autorizado pelo dono; modelo portal_pix_em_aberto, UTILITY, pt_BR):
 //   - Disparo: {acao:"aviso_pix"} pelo cron próprio (migracao_portal_aviso_pix.sql, a cada 5 min das 9h às 20h) e
@@ -36,13 +36,15 @@
 //   contribuição e eventos. Criado uma única vez pelo mesmo mecanismo (registro por nome em log_atividade). O robô só
 //   pede ao Portal os modelos APROVADOS ({limite, modelos}); cada item volta com `modelo` e `descricao`. Recriar à mão:
 //   {acao:"criar_modelo", modelo:"pix_carrinho"}.
+// Convite (03/12/2026): terceiro modelo, portal_aluno_convite (MARKETING), criado uma única vez pelo mesmo mecanismo; só
+//   criação, sem envio. Recriar à mão: {acao:"criar_modelo", modelo:"convite"}.
 // Idempotência: portal_respostas_bot (chave primária = mensagem) impede responder a mesma mensagem duas vezes.
 // Deploy: npx supabase functions deploy portal-responder --no-verify-jwt   (só aceita o token interno)
 import { supabaseAdmin } from "../_shared/supabaseAdmin.ts";
 import { chamarClaude } from "../_shared/anthropic.ts";
 import { montarHistoricoWpp } from "../_shared/historico-wpp.ts";
 import { ehRespostaAutomatica } from "../_shared/resposta-automatica.ts";
-import { chamarPortal, chaveTelefone, contatoDoPortal, MODELO_PIX_CARRINHO_EM_ABERTO, MODELO_PIX_EM_ABERTO, MODELO_PORTAL, NOME_ROBO_PORTAL } from "../_shared/portal.ts";
+import { chamarPortal, chaveTelefone, contatoDoPortal, MODELO_CONVITE_PORTAL, MODELO_PIX_CARRINHO_EM_ABERTO, MODELO_PIX_EM_ABERTO, MODELO_PORTAL, NOME_ROBO_PORTAL } from "../_shared/portal.ts";
 import { NOME_TABELA_LEADS, NOME_TABELA_MENSAGENS } from "../_shared/supabaseAdmin.ts";
 import { temTagNaoContatar } from "../_shared/preferencia-contato.ts";
 import { GRAPH_VERSION, PHONE_ID_PADRAO, TOKEN_PADRAO } from "../_shared/whatsapp-numeros.ts";
@@ -488,6 +490,36 @@ const DEFINICAO_MODELO_PIX_CARRINHO = {
     ],
 };
 
+// Convite ao Portal do Aluno (03/12/2026): modelo de MARKETING, só criado (sem envio por enquanto), uma única vez pelo
+// mesmo mecanismo. "Parar mensagens" já é tratado pelo whatsapp-webhook (PEDIDO_NAO_CONTATAR, inclusive no caminho do
+// Portal, que grava em portal_nao_contatar). Respostas rápidas juntas; aqui há só uma, então vai depois do link.
+const DEFINICAO_MODELO_CONVITE = {
+    name: MODELO_CONVITE_PORTAL,
+    language: "pt_BR",
+    category: "MARKETING",
+    components: [
+        {
+            type: "BODY",
+            text: "Olá, {{1}}! A Nova Acrópole {{2}} agora tem o Portal do Aluno: sua contribuição, a agenda e os eventos da escola, tudo pelo celular. É só entrar com a sua conta Nova Acrópole.",
+            example: { body_text: [["Maria", "Goiânia"]] },
+        },
+        {
+            type: "BUTTONS",
+            buttons: [
+                { type: "URL", text: "Acessar o Portal", url: "https://aluno.acropolebrasil.com.br/portal" },
+                { type: "QUICK_REPLY", text: "Parar mensagens" },
+            ],
+        },
+    ],
+};
+
+// Modelos criados uma única vez na rodada do cron: definição, o que dizer ao administrador e o apelido de criar_modelo.
+const MODELOS_AUTOMATICOS = [
+    { definicao: DEFINICAO_MODELO_PIX, rotulo: "aviso de Pix em aberto", apelido: "pix", prefixo: "" },
+    { definicao: DEFINICAO_MODELO_PIX_CARRINHO, rotulo: "aviso de Pix em aberto", apelido: "pix_carrinho", prefixo: "carrinho: " },
+    { definicao: DEFINICAO_MODELO_CONVITE, rotulo: "convite ao Portal do Aluno", apelido: "convite", prefixo: "convite: " },
+];
+
 function textoModeloPix(modelo: string, nome: string, mes: string, valor: string, validade: string) {
     if (modelo === MODELO_PIX_CARRINHO_EM_ABERTO) return `Olá, ${nome}! O seu Pix de ${mes} (${valor}) ainda está em aberto e vale até ${validade}. Se já pagou, pode desconsiderar.`;
     return `Olá, ${nome}! O Pix da sua contribuição de ${mes} (${valor}) ainda está em aberto e vale até ${validade}. Se já pagou, pode desconsiderar.`;
@@ -527,7 +559,8 @@ function horaBrasilia(d = new Date()): number {
  * Criação única do modelo: só se nunca houve registro "modelo_whatsapp_criado" com este nome (com ou sem erro da Meta).
  * Se o registro não puder ser lido, não cria (melhor esperar a próxima rodada do que criar em duplicidade).
  */
-async function garantirModeloPix(definicao: { name: string } = DEFINICAO_MODELO_PIX): Promise<string> {
+async function garantirModelo(m: { definicao: { name: string }; rotulo: string; apelido: string }): Promise<string> {
+    const definicao = m.definicao;
     const nome = definicao.name;
     const { data, error } = await supabaseAdmin.from("log_atividade").select("id")
         .eq("acao", "modelo_whatsapp_criado").eq("detalhes->>nome", nome).limit(1);
@@ -541,18 +574,18 @@ async function garantirModeloPix(definicao: { name: string } = DEFINICAO_MODELO_
                 filial: "GLOBAL", acao: "modelo_whatsapp_criado", autor: "portal-responder", pessoa_ids: [], detalhes: { nome, resposta: { error: { message: r.erro } } },
             }).then(() => {}, () => {});
         }
-        await avisarAdmin(`⚠️ *Portal do Aluno — modelo do WhatsApp*\nA Meta não aceitou o modelo ${nome} (aviso de Pix em aberto): ${String(r.erro).slice(0, 300)}\nO sistema NÃO vai tentar de novo sozinho. Depois de corrigir, crie à mão: portal-responder {acao:"criar_modelo", modelo:"${nome === MODELO_PIX_CARRINHO_EM_ABERTO ? "pix_carrinho" : "pix"}"}.`);
+        await avisarAdmin(`⚠️ *Portal do Aluno — modelo do WhatsApp*\nA Meta não aceitou o modelo ${nome} (${m.rotulo}): ${String(r.erro).slice(0, 300)}\nO sistema NÃO vai tentar de novo sozinho. Depois de corrigir, crie à mão: portal-responder {acao:"criar_modelo", modelo:"${m.apelido}"}.`);
         return "criação recusada: " + r.erro;
     }
-    await avisarAdmin(`📝 *Portal do Aluno — modelo do WhatsApp*\nModelo ${nome} (aviso de Pix em aberto) enviado à Meta: ${r.status || "PENDING"}. Os avisos começam sozinhos quando ele for aprovado.`);
+    await avisarAdmin(`📝 *Portal do Aluno — modelo do WhatsApp*\nModelo ${nome} (${m.rotulo}) enviado à Meta: ${r.status || "PENDING"}. Os avisos começam sozinhos quando ele for aprovado.`);
     return "criado: " + (r.status || "PENDING");
 }
 
-/** Garante os dois modelos de aviso (cada um criado uma única vez, por nome). */
+/** Garante os modelos automáticos (cada um criado uma única vez, por nome). */
 async function garantirModelosPix(): Promise<string> {
-    const a = await garantirModeloPix(DEFINICAO_MODELO_PIX);
-    const b = await garantirModeloPix(DEFINICAO_MODELO_PIX_CARRINHO);
-    return `${a} | carrinho: ${b}`;
+    const partes: string[] = [];
+    for (const m of MODELOS_AUTOMATICOS) partes.push(m.prefixo + await garantirModelo(m));
+    return partes.join(" | ");
 }
 
 /** Modelo aprovado? Guarda a última consulta em log_atividade: consulta a Meta a cada 30 min (6 h se já aprovado). */
@@ -667,8 +700,8 @@ Deno.serve(async (req) => {
     try { corpo = await req.json(); } catch { /* */ }
     try {
         if (corpo.acao === "simular") return json({ ok: true, ...(await simular(corpo)) });
-        if (corpo.acao === "criar_modelo") return json(await criarModelo(corpo.modelo === "pix" ? DEFINICAO_MODELO_PIX : corpo.modelo === "pix_carrinho" ? DEFINICAO_MODELO_PIX_CARRINHO : DEFINICAO_MODELO));
-        if (corpo.acao === "status_modelo") return json(await statusModelo(corpo.modelo === "pix" ? MODELO_PIX_EM_ABERTO : corpo.modelo === "pix_carrinho" ? MODELO_PIX_CARRINHO_EM_ABERTO : MODELO_PORTAL));
+        if (corpo.acao === "criar_modelo") return json(await criarModelo(corpo.modelo === "pix" ? DEFINICAO_MODELO_PIX : corpo.modelo === "pix_carrinho" ? DEFINICAO_MODELO_PIX_CARRINHO : corpo.modelo === "convite" ? DEFINICAO_MODELO_CONVITE : DEFINICAO_MODELO));
+        if (corpo.acao === "status_modelo") return json(await statusModelo(corpo.modelo === "pix" ? MODELO_PIX_EM_ABERTO : corpo.modelo === "pix_carrinho" ? MODELO_PIX_CARRINHO_EM_ABERTO : corpo.modelo === "convite" ? MODELO_CONVITE_PORTAL : MODELO_PORTAL));
         // Cron próprio do aviso de Pix (migracao_portal_aviso_pix.sql, a cada 5 min das 9h às 20h): o cron de sempre só
         // chama esta função quando há conversa esperando, então a criação única e o envio também rodam aqui.
         if (corpo.acao === "aviso_pix") {

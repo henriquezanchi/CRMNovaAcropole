@@ -11,6 +11,8 @@ export const MODELO_PORTAL = "portal_contribuicao_disponivel";
 export const MODELO_PIX_EM_ABERTO = "portal_pix_em_aberto";
 // Aviso do Pix único do carrinho (contribuição + eventos), 02/12/2026.
 export const MODELO_PIX_CARRINHO_EM_ABERTO = "portal_pix_carrinho_em_aberto";
+// Convite ao Portal do Aluno (03/12/2026, MARKETING): só criado por enquanto, sem envio.
+export const MODELO_CONVITE_PORTAL = "portal_aluno_convite";
 
 /** DDD + 8 últimos dígitos: casa número com e sem o 9º dígito e com ou sem o 55. */
 export function chaveTelefone(t: string | null | undefined): string | null {
