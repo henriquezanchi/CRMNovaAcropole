@@ -16,6 +16,7 @@
 // conferem a contagem real das últimas 24h antes de mandar.
 import { supabaseAdmin } from "../_shared/supabaseAdmin.ts";
 import { decifrarToken } from "../_shared/whatsapp-numeros.ts";
+import { PORTFOLIO_AGENCIA } from "../_shared/numeros-disparo.ts";
 
 const GRAPH_VERSION = Deno.env.get("WHATSAPP_GRAPH_API_VERSION") ?? "v21.0";
 const FUSO = "America/Sao_Paulo";
@@ -150,8 +151,10 @@ function followupPermitido(c: any, qualidade: Qualidade): boolean {
 // ---------------------------------------------------------------------------
 const MARGEM_EXTRA = 5; // o extra não recebe modelos manuais; só uma folguinha
 
+// Números de disparo (04/12/2026): o limite da Meta é do PORTFÓLIO; dois números no mesmo portfólio dividem o mesmo
+// limite (portfolio = business_id da conexão; sem ele, a conta). A agência é o portfólio da Aletheia.
 type NumeroPool = {
-    id: string; extra: boolean; nome: string; waba: string | null; token: string | null;
+    id: string; extra: boolean; nome: string; waba: string | null; token: string | null; portfolio: string;
     limite: number; margem: number; qualidade: Qualidade; teto: { teto: number; efetivo: number };
     usados24h: number; enviadosHoje: number; pagamento: { bloqueado: boolean; podeTestar: boolean };
     modelos: Set<string> | null; // nome|idioma aprovados (só extras)
@@ -173,15 +176,16 @@ async function modelosAprovados(waba: string, token: string): Promise<Set<string
 }
 
 async function numerosDoPool(opts: { ajustar?: boolean; contagens?: boolean } = {}): Promise<NumeroPool[]> {
-    const base: { id: string; extra: boolean; nome: string; waba: string | null; token: string | null }[] =
-        [{ id: PHONE_ID_AGENCIA, extra: false, nome: "agência", waba: null, token: null }];
+    const base: { id: string; extra: boolean; nome: string; waba: string | null; token: string | null; portfolio: string }[] =
+        [{ id: PHONE_ID_AGENCIA, extra: false, nome: "agência", waba: null, token: null, portfolio: PORTFOLIO_AGENCIA }];
     const { data, error } = await supabaseAdmin.from("whatsapp_conexoes")
-        .select("filial, phone_number_id, waba_id, numero_exibicao, token_cifrado, estado, usar_no_crm").eq("extra_campanhas", true);
+        .select("filial, phone_number_id, waba_id, business_id, numero_exibicao, token_cifrado, estado, usar_no_crm").eq("extra_campanhas", true);
     if (error) console.warn("números extras indisponíveis:", error.message);
     for (const c of data || []) {
         if (c.estado !== "conectado" || !c.usar_no_crm || !c.token_cifrado) continue;
         try {
-            base.push({ id: String(c.phone_number_id), extra: true, nome: c.numero_exibicao || String(c.phone_number_id), waba: String(c.waba_id), token: await decifrarToken(c.token_cifrado) });
+            base.push({ id: String(c.phone_number_id), extra: true, nome: c.numero_exibicao || String(c.phone_number_id), waba: String(c.waba_id),
+                token: await decifrarToken(c.token_cifrado), portfolio: c.business_id ? String(c.business_id) : `waba:${c.waba_id}` });
         } catch (e) { console.error("token do número extra não decifrou:", c.phone_number_id, e); }
     }
     const lista: NumeroPool[] = [];
@@ -204,8 +208,25 @@ async function numerosDoPool(opts: { ajustar?: boolean; contagens?: boolean } = 
     return lista;
 }
 
+/** Pessoas que os números do mesmo portfólio já usaram nas últimas 24 h (o limite da Meta é do portfólio). */
+function usadosNoPortfolio(n: NumeroPool, pool: NumeroPool[]): number {
+    return pool.filter((x) => x.portfolio === n.portfolio).reduce((t, x) => t + x.usados24h, 0);
+}
+
+/** Soma de capacidades, sem passar do limite de cada portfólio (limite − margem). */
+function capacidadePorPortfolio(pool: NumeroPool[], capacidade: (n: NumeroPool) => number): number {
+    const grupos = new Map<string, { cap: number; teto: number }>();
+    for (const n of pool) {
+        const g = grupos.get(n.portfolio) ?? { cap: 0, teto: n.limite - n.margem };
+        g.cap += capacidade(n);
+        g.teto = Math.max(g.teto, n.limite - n.margem);
+        grupos.set(n.portfolio, g);
+    }
+    return [...grupos.values()].reduce((t, g) => t + Math.min(g.cap, Math.max(0, g.teto)), 0);
+}
+
 function resumoPool(pool: NumeroPool[]) {
-    return pool.map((n) => ({ numero: n.nome, extra: n.extra, limite: n.limite, qualidade: n.qualidade.nivel, freio: n.qualidade.motivo || null,
+    return pool.map((n) => ({ numero: n.nome, extra: n.extra, portfolio: n.portfolio, limite: n.limite, qualidade: n.qualidade.nivel, freio: n.qualidade.motivo || null,
         teto: n.teto.teto, efetivo: n.teto.efetivo, usados24h: n.usados24h, enviadosHoje: n.enviadosHoje,
         pagamentoBloqueado: n.pagamento.bloqueado, modelosAprovados: n.modelos ? n.modelos.size : null }));
 }
@@ -776,7 +797,7 @@ async function enviar() {
     // Com pagamento bloqueado num número, só 1 envio de teste por vez sai por ele.
     const testeLiberado = new Map(pool.map((n) => [n.id, n.pagamento.podeTestar]));
     const semVagaTeto = (n: NumeroPool) => n.qualidade.pausar || n.enviadosHoje >= n.teto.efetivo;
-    const semVagaLimite = (n: NumeroPool) => semVagaTeto(n) || n.usados24h >= n.limite - n.margem;
+    const semVagaLimite = (n: NumeroPool) => semVagaTeto(n) || usadosNoPortfolio(n, pool) >= n.limite - n.margem;
     const podeEnviarPor = (n: NumeroPool) => !semVagaLimite(n) && (!n.pagamento.bloqueado || testeLiberado.get(n.id));
     for (const it of itens) {
         // A fila do aniversário só registra o parabéns já enviado (parabenizar-aniversariantes). Se ele voltar para a
@@ -903,6 +924,13 @@ async function enviar() {
         const comModelo = pool.filter((n) => (!n.extra || n.modelos?.has(chaveModelo(modelo, c.template_idioma))) && (!numeroDoConvite || n.id === numeroDoConvite));
         const opcoes = comModelo.filter(podeEnviarPor)
             .sort((a, b) => a.enviadosHoje / Math.max(1, a.teto.efetivo) - b.enviadosHoje / Math.max(1, b.teto.efetivo));
+        // Mesma pessoa, mesmo número (04/12/2026): se o último número que falou com ela tem vaga e o modelo, é ele.
+        if (it.tipo === "convite" && opcoes.length > 1) {
+            const { data: ult } = await supabaseAdmin.from("mensagens_whatsapp").select("phone_number_id_meta")
+                .eq("pessoaIdentificador", it.pessoaIdentificador).order("criado_em", { ascending: false }).limit(1).maybeSingle();
+            const doUltimo = ult ? opcoes.findIndex((n) => n.id === String(ult.phone_number_id_meta || PHONE_ID_AGENCIA)) : -1;
+            if (doUltimo > 0) opcoes.unshift(...opcoes.splice(doUltimo, 1));
+        }
         const numero = opcoes[0];
         if (!numero) {
             if (comModelo.every(semVagaTeto)) await finalizar("cancelado", { motivo: motivoTeto() });
@@ -1035,7 +1063,7 @@ Deno.serve(async (req) => {
                 .flatMap((c: any) => [c.template_convite, c.config?.template_sem_presenca, c.config?.template_fallback]
                 .filter(Boolean).map((m: string) => chaveModelo(m, c.template_idioma))))];
             const capacidade = (n: NumeroPool) => (n.extra && !modelosConvite.every((m) => n.modelos?.has(m)) ? 0 : n.teto.efetivo);
-            const teto = { teto: pool.reduce((t, n) => t + n.teto.teto, 0), efetivo: pool.reduce((t, n) => t + capacidade(n), 0) };
+            const teto = { teto: pool.reduce((t, n) => t + n.teto.teto, 0), efetivo: capacidadePorPortfolio(pool, capacidade) };
             const numeros = resumoPool(pool).map((r, k) => ({ ...r, capacidadePlanejada: capacidade(pool[k]),
                 modelosFaltando: pool[k].extra ? modelosConvite.filter((m) => !pool[k].modelos?.has(m)) : [] }));
             const assuntosContinuas = await prepararContinuas(campanhas);

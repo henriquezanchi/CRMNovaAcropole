@@ -38,6 +38,9 @@
 //   {acao:"criar_modelo", modelo:"pix_carrinho"}.
 // Convite (03/12/2026): terceiro modelo, portal_aluno_convite (MARKETING), criado uma única vez pelo mesmo mecanismo; só
 //   criação, sem envio. Recriar à mão: {acao:"criar_modelo", modelo:"convite"}.
+// Números de disparo (04/12/2026): o aviso de Pix sai pelo número da conversa com a pessoa ou pelo de mais folga entre a
+//   agência e os números de disparo liberados com o modelo aprovado (_shared/numeros-disparo.ts); sem vaga, pela agência.
+//   As respostas do robô seguem saindo pelo número em que a pessoa escreveu (whatsapp-send).
 // Idempotência: portal_respostas_bot (chave primária = mensagem) impede responder a mesma mensagem duas vezes.
 // Deploy: npx supabase functions deploy portal-responder --no-verify-jwt   (só aceita o token interno)
 import { supabaseAdmin } from "../_shared/supabaseAdmin.ts";
@@ -48,6 +51,7 @@ import { chamarPortal, chaveTelefone, contatoDoPortal, MODELO_CONVITE_PORTAL, MO
 import { NOME_TABELA_LEADS, NOME_TABELA_MENSAGENS } from "../_shared/supabaseAdmin.ts";
 import { temTagNaoContatar } from "../_shared/preferencia-contato.ts";
 import { GRAPH_VERSION, PHONE_ID_PADRAO, TOKEN_PADRAO } from "../_shared/whatsapp-numeros.ts";
+import { enviarModeloPor, escolherNumero, numerosDeEnvio, ultimaConversa, type NumeroEnvio } from "../_shared/numeros-disparo.ts";
 
 const ANTHROPIC_API_KEY = Deno.env.get("ANTHROPIC_API_KEY");
 const MODELO = Deno.env.get("PORTAL_MODELO_IA") ?? Deno.env.get("CAMPANHA_MODELO_IA") ?? "claude-sonnet-4-5";
@@ -624,26 +628,43 @@ async function cadastroDoTelefone(chave: string): Promise<{ pid: string | null; 
 type ItemAvisoPix = { chargeId: string; chave: string; telefone: string; primeiroNome: string; mes: string; valor: string; validade: string; modelo?: string; descricao?: string };
 
 /** Envia o modelo a um item e grava em mensagens_whatsapp (seção Portal; os tiques vêm pelo webhook). */
-async function enviarAvisoPix(it: ItemAvisoPix, cad: { pid: string | null; filial: string | null }): Promise<Envio> {
-    const modelo = it.modelo === MODELO_PIX_CARRINHO_EM_ABERTO ? MODELO_PIX_CARRINHO_EM_ABERTO : MODELO_PIX_EM_ABERTO;
+const modeloDoAviso = (it: ItemAvisoPix) => it.modelo === MODELO_PIX_CARRINHO_EM_ABERTO ? MODELO_PIX_CARRINHO_EM_ABERTO : MODELO_PIX_EM_ABERTO;
+
+/**
+ * Número que manda o aviso (04/12/2026, números de disparo): o da conversa com a pessoa, se estiver no rodízio; senão o
+ * de mais folga; sem vaga em nenhum, a agência (como sempre foi: a cobrança já foi reservada no Portal e não pode se
+ * perder). O rodízio de cada modelo é montado uma vez por rodada.
+ */
+async function poolDoModelo(modelo: string, pools: Map<string, NumeroEnvio[]>): Promise<NumeroEnvio[]> {
+    if (!pools.has(modelo)) pools.set(modelo, await numerosDeEnvio([modelo]).catch((e) => {
+        console.warn("rodízio do aviso de Pix indisponível, vai pela agência:", e);
+        return [] as NumeroEnvio[];
+    }));
+    return pools.get(modelo)!;
+}
+
+async function numeroDoAviso(it: ItemAvisoPix, pools: Map<string, NumeroEnvio[]>): Promise<NumeroEnvio> {
+    const pool = await poolDoModelo(modeloDoAviso(it), pools);
+    const agencia: NumeroEnvio = pool.find((n) => !n.extra) ?? { id: PHONE_ID_PADRAO, nome: "agência", extra: false, waba: null, token: TOKEN_PADRAO,
+        portfolio: "agencia", limite: 250, qualidade: "", status: "", usados24h: 0 };
+    if (!pool.length) return agencia;
+    const ultima = await ultimaConversa(it.chave);
+    return escolherNumero(pool, ultima, 10) ?? pool.find((n) => n.id === ultima?.phoneId) ?? agencia;
+}
+
+async function enviarAvisoPix(it: ItemAvisoPix, cad: { pid: string | null; filial: string | null }, numero: NumeroEnvio): Promise<Envio> {
+    const modelo = modeloDoAviso(it);
     const params = [it.primeiroNome, modelo === MODELO_PIX_CARRINHO_EM_ABERTO ? (it.descricao ?? it.mes) : it.mes, it.valor, it.validade];
-    let resp: Response, j: any;
-    try {
-        resp = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${PHONE_ID_PADRAO}/messages`, {
-            method: "POST", headers: { Authorization: `Bearer ${TOKEN_PADRAO}`, "Content-Type": "application/json" },
-            body: JSON.stringify({
-                messaging_product: "whatsapp", to: it.telefone, type: "template",
-                template: { name: modelo, language: { code: "pt_BR" }, components: [{ type: "body", parameters: params.map((t) => ({ type: "text", text: t })) }] },
-            }),
-            signal: AbortSignal.timeout(15_000),
-        });
-        j = await resp.json().catch(() => ({}));
-    } catch (e) {
-        return { ok: false, erro: "falha de rede: " + String(e) };
-    }
+    const envio = await enviarModeloPor(numero, {
+        messaging_product: "whatsapp", to: it.telefone, type: "template",
+        template: { name: modelo, language: { code: "pt_BR" }, components: [{ type: "body", parameters: params.map((t) => ({ type: "text", text: t })) }] },
+    });
+    if (!envio.resp) return { ok: false, erro: "falha de rede: " + envio.erroRede };
+    const resp = envio.resp, j = envio.j;
+    if (resp.ok && !j?.error) numero.usados24h++;
     const registro = {
         pessoaIdentificador: cad.pid, telefone_whatsapp: it.telefone, filial: cad.filial, direcao: "saida", tipo: "template",
-        corpo_texto: textoModeloPix(modelo, params[0], params[1], params[2], params[3]), phone_number_id_meta: PHONE_ID_PADRAO,
+        corpo_texto: textoModeloPix(modelo, params[0], params[1], params[2], params[3]), phone_number_id_meta: numero.id,
         atendente_nome: NOME_ENVIO_AVISO_PIX,
     };
     const extra = { template_nome: modelo, template_idioma: "pt_BR", template_params: params, portal_charge_id: it.chargeId };
@@ -668,6 +689,11 @@ async function rodadaAvisoPix(prazo: number) {
     for (const nome of [MODELO_PIX_EM_ABERTO, MODELO_PIX_CARRINHO_EM_ABERTO]) if (await modeloPixAprovado(nome)) modelos.push(nome);
     if (!modelos.length) return { pulado: "modelo ainda não aprovado" };
     if (Date.now() > prazo) return { pulado: "sem tempo nesta rodada" };
+    // Rodízio montado ANTES de pedir ao Portal (ele reserva o que devolve): o tempo da Graph API não come a rodada.
+    const pools = new Map<string, NumeroEnvio[]>();
+    for (const m of modelos) await poolDoModelo(m, pools);
+    const porNumero: Record<string, number> = {};
+    if (Date.now() > prazo) return { pulado: "sem tempo nesta rodada" };
     const r = await chamarPortal("/api/crm/pix-em-aberto", { limite: 20, modelos });
     if (r?.erro) return { erro: "Portal: " + r.erro };
     const itens: ItemAvisoPix[] = Array.isArray(r?.itens) ? r.itens : [];
@@ -682,15 +708,17 @@ async function rodadaAvisoPix(prazo: number) {
         if (cad.naoContatar) { pulados++; continue; }
         // Passou do prazo da rodada: as que sobram já foram reservadas no Portal e ficam sem aviso (registradas abaixo).
         if (Date.now() > prazo) { falhas.push(`${it.chargeId}: sem tempo na rodada`); continue; }
-        const e = await enviarAvisoPix(it, cad);
-        if (e.ok) enviados++; else falhas.push(`${it.chargeId}: ${String(e.erro).slice(0, 120)}`);
+        const numero = await numeroDoAviso(it, pools);
+        const e = await enviarAvisoPix(it, cad, numero);
+        if (e.ok) { enviados++; porNumero[numero.nome] = (porNumero[numero.nome] || 0) + 1; }
+        else falhas.push(`${it.chargeId}: ${numero.extra ? numero.nome + ": " : ""}${String(e.erro).slice(0, 120)}`);
     }
     if (falhas.length) {
         await supabaseAdmin.from("log_atividade").insert({
             filial: "GLOBAL", acao: "portal_aviso_pix_falhas", autor: "portal-responder", pessoa_ids: [], detalhes: { falhas: falhas.slice(0, 30) },
         }).then(() => {}, () => {});
     }
-    return { enviados, pulados, falhas: falhas.length };
+    return { enviados, pulados, falhas: falhas.length, porNumero };
 }
 
 Deno.serve(async (req) => {
