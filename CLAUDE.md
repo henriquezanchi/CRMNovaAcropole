@@ -11930,7 +11930,22 @@ nome, {{2}} mês, {{3}} escola). **O usuário aperta o botão ele mesmo**; nada 
   dirigente ou em provacionismo: `ehMembro` em `src/lib/event-policy.ts` do Portal), escola por escola, por dia. Caixa
   "Só membros (sem alunos do 1º nível)" marcada por padrão; o `preparar` recebe `somenteMembros` e pede ao Portal
   `&somenteMembros=1`; os de fora aparecem em "Quem ficou de fora" como `naoMembros` (fica no `excluidos` do disparo;
-  sem coluna própria). Asa Norte (ASN) entrou na lista de escolas; Lago Sul (LGS) fica fora.
+  sem coluna própria). Asa Norte (ASN) entrou na lista de escolas. Lago Sul (LGS) entra na cobrança a partir de
+  dez/2026 (dono, 04/12) e voltou para `ESCOLAS_DISPARO_PORTAL`.
+- **Modelo do disparo: aviso ou convite (04/12/2026, decisão do dono: Goiânia Jardim América recebe o CONVITE na
+  campanha de 05 a 10/12, não o aviso).** Seletor "Modelo" no modal (`#disparoPortalModelo`): "Aviso de contribuição"
+  (padrão, `portal_contribuicao_disponivel`, tudo como antes) ou "Convite para conhecer o Portal" (`portal_aluno_convite`,
+  MARKETING, corpo `{{1}}` primeiro nome, `{{2}}` escola; botões fixos "Acessar o Portal" e "Parar mensagens", este
+  tratado pelo `whatsapp-webhook`). No convite a tela desmarca todas as escolas (marcar só JAM) e trava "Só membros".
+  `preparar/estado/teste_admin` aceitam `modelo: "aviso"|"convite"`; o nome do modelo fica em `portal_disparos.modelo`
+  (coluna que já existia; conferida no banco) e `iniciar`/trabalhador/rodízio (`numerosDeEnvio([modelo])`)/checagem de
+  aprovação usam o modelo do disparo. Lista do convite: Portal `GET /api/crm/destinatarios?tipo=convite` (só membros
+  com celular válido, sem filtros de contribuição, telefone repetido 1 vez, SEM quem já entrou no Portal: login no
+  Supabase ou `AcessoDiario`; excluídos `naoMembros`, `semWhatsapp`, `telefoneDuplicado`, `jaEntrouNoPortal`). O `mes`
+  dos itens é `"convite"`: o índice `ux_portal_aviso_chave_mes` impede o mesmo convite duas vezes. `portal_nao_contatar`
+  e "Não Contatar" continuam valendo. Convite com Alto da Glória é recusado (escola só responde). Custo estimado do
+  convite R$ 0,35/mensagem (hipótese: marketing; conferir na fatura). Se o Portal no ar ainda não tiver o modo convite,
+  o `preparar` recusa ("falta publicar a versão nova do Portal").
 - **Testado em 30/11:** preparar das 14 escolas (541 na fila, disparo 1, cancelado depois); trabalhador simulado (60 do
   1º lote, 0 pulados, nada mudou no banco); iniciar/pausar/cancelar num disparo vazio (2); prévia do `teste_admin` sem
   enviar; tela carregada localmente com dados fictícios. Modelo ainda PENDING: nenhum envio real, nem ao admin.

@@ -1037,6 +1037,14 @@
         </div>
         <div class="modal-body">
             <p style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">Manda o modelo <strong>portal_contribuicao_disponivel</strong> ("Olá, {{1}}! Sua contribuição de {{2}} na Nova Acrópole {{3}} já pode ser paga pelo Portal do Aluno, por Pix...") aos alunos ativos que têm contribuição a pagar. O mês é o mesmo que o botão "Receber código Pix" cobra. As respostas caem nesta seção Portal e o robô do Portal atende.</p>
+            <label class="filial-campo" style="max-width:420px;">
+                <span class="filial-campo-rotulo">Modelo</span>
+                <select id="disparoPortalModelo" onchange="trocarModeloDisparoPortal()">
+                    <option value="aviso" selected>Aviso de contribuição</option>
+                    <option value="convite">Convite para conhecer o Portal</option>
+                </select>
+                <span class="filial-campo-ajuda" id="disparoPortalModeloAjuda">Modelo portal_contribuicao_disponivel: avisa o mês da contribuição a pagar pelo Portal, por Pix. Só vai a quem tem contribuição a pagar.</span>
+            </label>
             <label class="filial-campo" style="max-width:320px;">
                 <span class="filial-campo-rotulo">Senha do CRM (administrador)</span>
                 <input type="password" id="disparoPortalSenha" autocomplete="current-password" onkeydown="if (event.key === 'Enter') carregarEstadoDisparoPortal()">

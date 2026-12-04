@@ -35,11 +35,19 @@
 // (_shared/numeros-disparo.ts). Qualidade vermelha ou erro da conta da AGÊNCIA continua parando o disparo como antes; um
 // número de disparo com problema só sai do rodízio.
 //
+// Modelo do disparo (04/12/2026, decisão do dono: Goiânia Jardim América recebe o CONVITE na campanha de 05 a 10/12):
+// preparar/estado/teste_admin aceitam modelo: "aviso" (padrão, portal_contribuicao_disponivel) ou "convite"
+// (portal_aluno_convite, MARKETING: "Olá, {{1}}! A Nova Acrópole {{2}} agora tem o Portal do Aluno..." com os botões
+// "Acessar o Portal" (URL fixa) e "Parar mensagens"). O modelo fica gravado em portal_disparos.modelo (coluna que já
+// existia) e o trabalhador, o iniciar e o rodízio de números usam o modelo do disparo. No convite a lista vem de
+// /api/crm/destinatarios?tipo=convite (só membros, sem filtros de contribuição, sem quem já entrou no Portal) e o
+// "mes" do item é "convite": o índice único (chave, mes) impede mandar o convite duas vezes para o mesmo telefone.
+//
 // Acesso: token interno (x-funil-token: cron/SQL) ou administrador do CRM com a senha (usuario + senhaHash, como
 // whatsapp-modelos). Deploy: npx supabase functions deploy portal-disparo --no-verify-jwt --yes
 import { corsHeaders, handleCors } from "../_shared/cors.ts";
 import { supabaseAdmin, NOME_TABELA_LEADS, NOME_TABELA_MENSAGENS } from "../_shared/supabaseAdmin.ts";
-import { chamarPortal, chaveTelefone, MODELO_PORTAL } from "../_shared/portal.ts";
+import { chamarPortal, chaveTelefone, MODELO_CONVITE_PORTAL, MODELO_PORTAL } from "../_shared/portal.ts";
 import { GRAPH_VERSION, PHONE_ID_PADRAO, TOKEN_PADRAO } from "../_shared/whatsapp-numeros.ts";
 import { temTagNaoContatar } from "../_shared/preferencia-contato.ts";
 import { montarNumeroE164 } from "../_shared/telefone.ts";
@@ -48,6 +56,8 @@ import { enviarModeloPor, escolherNumero, numerosDeEnvio, resumoNumeros, ultimaC
 const GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
 const NOME_ENVIO = "Disparo do Portal";
 const CUSTO_POR_MENSAGEM = 0.035; // estimativa (R$) da mensagem de utilidade
+const CUSTO_CONVITE = 0.35; // estimativa (R$) da mensagem de MARKETING (hipótese: conferir na fatura da Meta)
+const MES_CONVITE = "convite"; // "mes" dos itens do convite (o mesmo valor que o Portal devolve)
 const HORA_INICIO = 8;
 const HORA_FIM = 20;
 // Erros da Meta que valem para a conta inteira (não para um telefone): param o disparo e o item volta à fila.
@@ -64,6 +74,17 @@ const reais = (v: number) => "R$ " + v.toLocaleString("pt-BR", { minimumFraction
 function textoDoModelo(nome: string, mes: string, escola: string) {
     return `Olá, ${nome}! Sua contribuição de ${mes} na Nova Acrópole ${escola} já pode ser paga pelo Portal do Aluno, por Pix. Toque em um dos botões abaixo.`;
 }
+/** Corpo do portal_aluno_convite (igual a DEFINICAO_MODELO_CONVITE do portal-responder). */
+function textoDoConvite(nome: string, escola: string) {
+    return `Olá, ${nome}! A Nova Acrópole ${escola} agora tem o Portal do Aluno: sua contribuição, a agenda e os eventos da escola, tudo pelo celular. É só entrar com a sua conta Nova Acrópole.`;
+}
+
+/** "aviso" (padrão) ou "convite", vindo da tela ("modelo") ou do disparo gravado (nome do modelo na Meta). */
+type TipoModelo = "aviso" | "convite";
+const tipoDoPedido = (v: unknown): TipoModelo => v === "convite" || v === MODELO_CONVITE_PORTAL ? "convite" : "aviso";
+const nomeDoModelo = (t: TipoModelo) => t === "convite" ? MODELO_CONVITE_PORTAL : MODELO_PORTAL;
+const textoDoItem = (t: TipoModelo, nome: string, mes: string, escola: string) => t === "convite" ? textoDoConvite(nome, escola) : textoDoModelo(nome, mes, escola);
+const parametrosDoItem = (t: TipoModelo, nome: string, mes: string, escola: string) => t === "convite" ? [nome, escola] : [nome, mes, escola];
 
 function horaBrasilia(d = new Date()): number {
     return Number(new Intl.DateTimeFormat("en-GB", { timeZone: "America/Sao_Paulo", hour: "2-digit", hourCycle: "h23" }).format(d));
@@ -86,14 +107,15 @@ async function adminValido(usuario: unknown, senhaHash: unknown): Promise<string
 
 /* META: MODELO, LIMITE E QUALIDADE */
 
-async function statusDoModelo(): Promise<{ status: string; erro?: string }> {
+async function statusDoModelo(nome: string = MODELO_PORTAL): Promise<{ status: string; erro?: string }> {
     const conta = Deno.env.get("WHATSAPP_WABA_ID");
     if (!conta) return { status: "DESCONHECIDO", erro: "WHATSAPP_WABA_ID não configurado" };
-    const r = await fetch(`${GRAPH}/${conta}/message_templates?name=${MODELO_PORTAL}&fields=name,status,language`, {
+    const r = await fetch(`${GRAPH}/${conta}/message_templates?name=${nome}&fields=name,status,language`, {
         headers: { Authorization: `Bearer ${TOKEN_PADRAO}` },
     }).then((x) => x.json()).catch((e) => ({ error: { message: String(e) } }));
     if (r?.error) return { status: "DESCONHECIDO", erro: String(r.error.message) };
-    const m = (r.data || []).find((t: any) => t.name === MODELO_PORTAL && (t.language || "pt_BR") === "pt_BR") || (r.data || [])[0];
+    // Só o nome exato: a busca da Meta por nome é parcial, e outro modelo aprovado não pode liberar este.
+    const m = (r.data || []).find((t: any) => t.name === nome && (t.language || "pt_BR") === "pt_BR") || (r.data || []).find((t: any) => t.name === nome);
     return { status: m?.status || "NAO_EXISTE" };
 }
 
@@ -183,11 +205,19 @@ async function atualizarDisparo(id: number, campos: Record<string, unknown>, soS
 async function preparar(corpo: any, autor: string) {
     const filiais = (Array.isArray(corpo.filiais) ? corpo.filiais : []).map((f: unknown) => String(f).trim().toUpperCase()).filter((f: string) => /^[A-Z0-9]{2,5}$/.test(f));
     if (!filiais.length) return { ok: false, erro: "Escolha ao menos uma escola." };
+    const tipo = tipoDoPedido(corpo.modelo);
+    // Alto da Glória só responde (dono, 04/12/2026): a exceção vale só para o aviso de pagamento, não para o convite.
+    if (tipo === "convite" && filiais.includes("ALT")) return { ok: false, erro: "Alto da Glória só responde: o convite não vai para essa escola (a exceção do dono vale só para o aviso de pagamento). Desmarque Alto da Glória." };
     const mesesMax = Number(corpo.mesesMax) > 0 ? `&mesesMax=${Number(corpo.mesesMax)}` : "";
     const somenteMembros = corpo.somenteMembros === true ? "&somenteMembros=1" : "";
-    const r = await chamarPortal(`/api/crm/destinatarios?filiais=${encodeURIComponent(filiais.join(","))}${mesesMax}${somenteMembros}`);
+    // Convite: o Portal já devolve só membros e não aplica filtros de contribuição (mesesMax/somenteMembros não valem).
+    const filtros = tipo === "convite" ? "&tipo=convite" : `${mesesMax}${somenteMembros}`;
+    const r = await chamarPortal(`/api/crm/destinatarios?filiais=${encodeURIComponent(filiais.join(","))}${filtros}`);
     if (r?.erro) return { ok: false, erro: String(r.erro) };
     const lista: any[] = Array.isArray(r.destinatarios) ? r.destinatarios : [];
+    // Portal sem o modo convite (versão antiga no ar) devolveria a lista do aviso, com o mês: não deixa misturar.
+    if (tipo === "convite" && lista.some((d) => d.mes !== MES_CONVITE)) return { ok: false, erro: "O Portal no ar ainda não tem a lista do convite (falta publicar a versão nova do Portal)." };
+    const jaRecebeuTexto = tipo === "convite" ? "já recebeu o convite" : "já recebeu o aviso deste mês";
 
     // Quem já recebeu o aviso do mesmo mês em outro disparo entra como pulado.
     const jaRecebeu = new Set<string>();
@@ -201,7 +231,7 @@ async function preparar(corpo: any, autor: string) {
     const pediuParaSair = await chavesSemContato(chaves);
 
     const { data: disparo, error } = await supabaseAdmin.from("portal_disparos").insert({
-        criado_por: autor, filiais, total: lista.length, excluidos: r.excluidos ?? null, por_filial: r.porFilial ?? null,
+        criado_por: autor, filiais, modelo: nomeDoModelo(tipo), total: lista.length, excluidos: r.excluidos ?? null, por_filial: r.porFilial ?? null,
         ritmo_por_minuto: Math.min(120, Math.max(1, Number(corpo.ritmo) || 60)),
     }).select("id").single();
     if (error) return { ok: false, erro: error.message };
@@ -211,7 +241,7 @@ async function preparar(corpo: any, autor: string) {
         return {
             disparo_id: disparo.id, chave: d.chave, telefone: d.telefone, nome: d.primeiroNome, mes: d.mes, filial: d.filial,
             filial_nome: d.filialNome, matricula: d.matricula, status: repetido || saiu ? "pulado" : "fila",
-            erro: saiu ? "pediu para não receber mensagens" : repetido ? "já recebeu o aviso deste mês" : null,
+            erro: saiu ? "pediu para não receber mensagens" : repetido ? jaRecebeuTexto : null,
         };
     });
     for (let i = 0; i < itens.length; i += 500) {
@@ -225,10 +255,11 @@ async function preparar(corpo: any, autor: string) {
     return {
         ok: true, disparoId: disparo.id, total: itens.length, naFila,
         pediramParaSair: itens.filter((d) => d.erro === "pediu para não receber mensagens").length,
-        jaRecebeu: itens.filter((d) => d.erro === "já recebeu o aviso deste mês").length,
-        excluidos: r.excluidos, porFilial: r.porFilial, foraDoEscopo: r.foraDoEscopo, porMes,
-        custoEstimado: reais(naFila * CUSTO_POR_MENSAGEM),
-        amostra: itens.filter((d) => d.status === "fila").slice(0, 5).map((d) => ({ nome: d.nome, mes: d.mes, escola: d.filial_nome, texto: textoDoModelo(d.nome, d.mes, d.filial_nome) })),
+        jaRecebeu: itens.filter((d) => d.erro === jaRecebeuTexto).length,
+        excluidos: r.excluidos, porFilial: r.porFilial, foraDoEscopo: r.foraDoEscopo, porMes: tipo === "convite" ? {} : porMes,
+        modelo: tipo, nomeModelo: nomeDoModelo(tipo), custoPorMensagem: tipo === "convite" ? CUSTO_CONVITE : CUSTO_POR_MENSAGEM,
+        custoEstimado: reais(naFila * (tipo === "convite" ? CUSTO_CONVITE : CUSTO_POR_MENSAGEM)),
+        amostra: itens.filter((d) => d.status === "fila").slice(0, 5).map((d) => ({ nome: d.nome, mes: d.mes, escola: d.filial_nome, texto: textoDoItem(tipo, d.nome, d.mes, d.filial_nome) })),
     };
 }
 
@@ -240,8 +271,10 @@ async function mudarStatus(id: number, de: string[], para: string, extra: Record
 
 async function iniciar(id: number) {
     // Nada começa com o modelo em análise: senão o disparo sairia sozinho no minuto em que a Meta aprovasse.
-    const modelo = await statusDoModelo();
-    if (modelo.status !== "APPROVED") return { ok: false, erro: `O modelo ainda está ${modelo.status} na Meta. Só dá para iniciar depois de aprovado.` };
+    const { data: disp } = await supabaseAdmin.from("portal_disparos").select("modelo").eq("id", id).maybeSingle();
+    const nomeModelo = nomeDoModelo(tipoDoPedido(disp?.modelo));
+    const modelo = await statusDoModelo(nomeModelo);
+    if (modelo.status !== "APPROVED") return { ok: false, erro: `O modelo ${nomeModelo} ainda está ${modelo.status} na Meta. Só dá para iniciar depois de aprovado.` };
     const ok = await mudarStatus(id, ["preparado", "pausado"], "enviando", { motivo: null, retomar_em: null, iniciado_em: new Date().toISOString() });
     if (!ok) return { ok: false, erro: "Este disparo não pode ser iniciado (já terminou, foi cancelado ou já está enviando)." };
     // Chama o trabalhador agora (pelo banco, sem esperar); o cron segue a cada minuto.
@@ -274,34 +307,35 @@ async function cadastroDoTelefone(chave: string): Promise<{ pid: string | null; 
     return { pid, filial: data?.filial ?? null, naoContatar };
 }
 
-function corpoGraph(item: Item) {
+function corpoGraph(item: Item, tipo: TipoModelo) {
     return {
         messaging_product: "whatsapp",
         to: item.telefone,
         type: "template",
         template: {
-            name: MODELO_PORTAL,
+            name: nomeDoModelo(tipo),
             language: { code: "pt_BR" },
-            components: [{ type: "body", parameters: [item.nome, item.mes, item.filial_nome].map((t) => ({ type: "text", text: t })) }],
+            // Convite: os botões são fixos (URL sem variável e "Parar mensagens"); só o corpo leva parâmetros.
+            components: [{ type: "body", parameters: parametrosDoItem(tipo, item.nome, item.mes, item.filial_nome).map((t) => ({ type: "text", text: t })) }],
         },
     };
 }
 
 type Resultado = { ok: true; wamid: string } | { ok: false; codigo: number | null; mensagem: string; daConta: boolean };
 
-async function enviarItem(item: Item, numero: NumeroEnvio): Promise<Resultado> {
+async function enviarItem(item: Item, numero: NumeroEnvio, tipo: TipoModelo): Promise<Resultado> {
     const cad = await cadastroDoTelefone(item.chave);
-    const corpo = corpoGraph(item);
-    const params = [item.nome, item.mes, item.filial_nome];
+    const corpo = corpoGraph(item, tipo);
+    const params = parametrosDoItem(tipo, item.nome, item.mes, item.filial_nome);
     const envio = await enviarModeloPor(numero, corpo, 30_000);
     if (!envio.resp) return { ok: false, codigo: null, mensagem: "falha de rede: " + envio.erroRede, daConta: true };
     const resp = envio.resp, j = envio.j;
     const registro = {
         pessoaIdentificador: cad.pid, telefone_whatsapp: item.telefone, filial: cad.filial, direcao: "saida", tipo: "template",
-        corpo_texto: textoDoModelo(item.nome, item.mes, item.filial_nome), phone_number_id_meta: numero.id,
+        corpo_texto: textoDoItem(tipo, item.nome, item.mes, item.filial_nome), phone_number_id_meta: numero.id,
         atendente_nome: NOME_ENVIO,
     };
-    const extra = { template_nome: MODELO_PORTAL, template_idioma: "pt_BR", template_params: params, portal_disparo_item: item.id };
+    const extra = { template_nome: nomeDoModelo(tipo), template_idioma: "pt_BR", template_params: params, portal_disparo_item: item.id };
     if (!resp.ok || j?.error) {
         const codigo = Number(j?.error?.code) || null;
         await supabaseAdmin.from(NOME_TABELA_MENSAGENS).insert({ ...registro, wa_status: "falhou", wa_status_erro: j?.error ?? { message: "erro desconhecido" }, payload_bruto: { ...j, ...extra } });
@@ -342,16 +376,18 @@ async function trabalharDisparo(d: any, simular: boolean) {
         if (!trava) return { disparoId: id, ocupado: true };
     }
     const avisos: string[] = [];
+    const tipo = tipoDoPedido(d.modelo);
+    const nomeModelo = nomeDoModelo(tipo);
     try {
         const hora = horaBrasilia();
         if (!d.teste && (hora < HORA_INICIO || hora >= HORA_FIM)) {
             if (simular) avisos.push(`fora do horário (${HORA_INICIO}h-${HORA_FIM}h): o envio real esperaria até ${proximaAbertura()}`);
             else return await pausarAuto(id, `Fora do horário de envio (${HORA_INICIO}h às ${HORA_FIM}h). Volta sozinho às ${HORA_INICIO}h.`, proximaAbertura());
         }
-        const modelo = await statusDoModelo();
+        const modelo = await statusDoModelo(nomeModelo);
         if (modelo.status !== "APPROVED") {
-            if (simular) avisos.push(`modelo ${modelo.status}: o envio real pausaria e tentaria de novo em 30 min`);
-            else return await pausarAuto(id, `O modelo ${MODELO_PORTAL} está ${modelo.status} na Meta. Tentando de novo em 30 min.`, new Date(Date.now() + 30 * 60_000).toISOString());
+            if (simular) avisos.push(`modelo ${nomeModelo} ${modelo.status}: o envio real pausaria e tentaria de novo em 30 min`);
+            else return await pausarAuto(id, `O modelo ${nomeModelo} está ${modelo.status} na Meta. Tentando de novo em 30 min.`, new Date(Date.now() + 30 * 60_000).toISOString());
         }
         const saude = await saudeDoNumero(Number(d.reserva_limite ?? 10));
         if (qualidadeVermelha(saude)) {
@@ -362,7 +398,7 @@ async function trabalharDisparo(d: any, simular: boolean) {
             }
         }
         // Rodízio (04/12/2026): agência + números de disparo com o modelo aprovado. Agência fora do ar sai do rodízio.
-        const pool = (await numerosDeEnvio([MODELO_PORTAL], { limite: saude.limite, qualidade: saude.qualidade, status: saude.status }))
+        const pool = (await numerosDeEnvio([nomeModelo], { limite: saude.limite, qualidade: saude.qualidade, status: saude.status }))
             .filter((n) => n.extra || !numeroForaDoAr(saude));
         if (!pool.length) {
             if (simular) avisos.push(`número ${saude.status}: o envio real esperaria 30 min`);
@@ -396,7 +432,7 @@ async function trabalharDisparo(d: any, simular: boolean) {
                 if (cad.naoContatar || (count || 0) > 0) { pulariam++; continue; }
                 if (exemplos.length < 3) {
                     const numero = escolherNumero(pool, await ultimaConversa(it.chave), saude.reserva);
-                    exemplos.push({ ...corpoGraph(it), to: mascarar(it.telefone), por: numero ? numero.nome : "esperaria vaga no número da conversa" });
+                    exemplos.push({ ...corpoGraph(it, tipo), to: mascarar(it.telefone), por: numero ? numero.nome : "esperaria vaga no número da conversa" });
                 }
             }
             return { disparoId: id, simulado: true, avisos, saude, numeros: resumoNumeros(pool, saude.reserva), vagas, modelo: modelo.status,
@@ -417,7 +453,7 @@ async function trabalharDisparo(d: any, simular: boolean) {
             const { data: reservado, error: erroReserva } = await supabaseAdmin.from("portal_disparo_itens").update({ status: "enviando" })
                 .eq("id", it.id).eq("status", "fila").select("id").maybeSingle();
             if (erroReserva) {
-                await supabaseAdmin.from("portal_disparo_itens").update({ status: "pulado", erro: "já recebeu o aviso deste mês" }).eq("id", it.id);
+                await supabaseAdmin.from("portal_disparo_itens").update({ status: "pulado", erro: tipo === "convite" ? "já recebeu o convite" : "já recebeu o aviso deste mês" }).eq("id", it.id);
                 pulados++; continue;
             }
             if (!reservado) continue;
@@ -437,7 +473,7 @@ async function trabalharDisparo(d: any, simular: boolean) {
                 esperando++; continue;
             }
             const inicio = Date.now();
-            const r = await enviarItem(it, numero);
+            const r = await enviarItem(it, numero, tipo);
             if (r.ok) {
                 await supabaseAdmin.from("portal_disparo_itens").update({ status: "enviado", wa_message_id: r.wamid, erro: null, enviado_em: new Date().toISOString() }).eq("id", it.id);
                 numero.usados24h++;
@@ -486,26 +522,29 @@ async function testeAdmin(corpo: any, autor: string) {
     const mes = aluno?.proximoMesParaPagar || `${nomes[Number(hoje.slice(5, 7)) - 1]}/${hoje.slice(0, 4)}`;
     const escola = String(aluno?.filial || "Brasília").replace(/^Nova Acr[oó]pole\s*[-–—]?\s*/i, "");
     const nome = aluno?.nome || "Henrique";
-    const modelo = await statusDoModelo();
-    const previa = { nome, mes, escola, texto: textoDoModelo(nome, mes, escola), alunoEncontrado: !!aluno?.encontrado, modelo: modelo.status, telefone: mascarar(telefone) };
+    const tipo = tipoDoPedido(corpo.modelo);
+    const mesItem = tipo === "convite" ? MES_CONVITE : mes;
+    const modelo = await statusDoModelo(nomeDoModelo(tipo));
+    const previa = { nome, mes: mesItem, escola, modeloNome: nomeDoModelo(tipo), texto: textoDoItem(tipo, nome, mes, escola), alunoEncontrado: !!aluno?.encontrado, modelo: modelo.status, telefone: mascarar(telefone) };
     if (corpo.enviar !== true) return { ok: true, enviado: false, previa, aviso: "Sem enviar=true só mostra a prévia." };
     if (modelo.status !== "APPROVED") return { ok: false, enviado: false, previa, erro: `Modelo ${modelo.status}: o teste real só sai com o modelo aprovado.` };
     const { data: disp, error } = await supabaseAdmin.from("portal_disparos").insert({
-        criado_por: autor, filiais: [], total: 1, teste: true, status: "enviando", iniciado_em: new Date().toISOString(), motivo: "Teste com o WhatsApp do administrador",
+        criado_por: autor, filiais: [], modelo: nomeDoModelo(tipo), total: 1, teste: true, status: "enviando", iniciado_em: new Date().toISOString(), motivo: "Teste com o WhatsApp do administrador",
     }).select("*").single();
     if (error) return { ok: false, erro: error.message };
-    await supabaseAdmin.from("portal_disparo_itens").insert({ disparo_id: disp.id, chave, telefone, nome, mes, filial: null, filial_nome: escola, conta_repeticao: false });
+    await supabaseAdmin.from("portal_disparo_itens").insert({ disparo_id: disp.id, chave, telefone, nome, mes: mesItem, filial: null, filial_nome: escola, conta_repeticao: false });
     const r = await trabalharDisparo(disp, false);
     const { data: item } = await supabaseAdmin.from("portal_disparo_itens").select("status, wa_message_id, erro").eq("disparo_id", disp.id).single();
     return { ok: item?.status === "enviado", enviado: item?.status === "enviado", disparoId: disp.id, item: { status: item?.status, erro: item?.erro, temWamid: !!item?.wa_message_id }, previa, resultado: r };
 }
 
-async function estado() {
-    const [modelo, saude] = await Promise.all([statusDoModelo(), saudeDoNumero(10)]);
+async function estado(corpo: any) {
+    const nomeModelo = nomeDoModelo(tipoDoPedido(corpo.modelo));
+    const [modelo, saude] = await Promise.all([statusDoModelo(nomeModelo), saudeDoNumero(10)]);
     // saude = número da agência (como antes); vagas e numeros = rodízio com os números de disparo (04/12/2026).
-    const pool = (await numerosDeEnvio([MODELO_PORTAL], { limite: saude.limite, qualidade: saude.qualidade, status: saude.status }))
+    const pool = (await numerosDeEnvio([nomeModelo], { limite: saude.limite, qualidade: saude.qualidade, status: saude.status }))
         .filter((n) => n.extra || !numeroForaDoAr(saude));
-    return { ok: true, modelo: modelo.status, modeloErro: modelo.erro, saude: { ...saude, vagasAgencia: saude.vagas, vagas: vagasTotais(pool, saude.reserva) },
+    return { ok: true, modelo: modelo.status, nomeModelo, modeloErro: modelo.erro, saude: { ...saude, vagasAgencia: saude.vagas, vagas: vagasTotais(pool, saude.reserva) },
         numeros: resumoNumeros(pool, saude.reserva), custoPorMensagem: CUSTO_POR_MENSAGEM, horario: `${HORA_INICIO}h-${HORA_FIM}h` };
 }
 
@@ -523,7 +562,7 @@ Deno.serve(async (req) => {
     try {
         const id = Number(corpo.disparoId) || 0;
         switch (corpo.acao) {
-            case "estado": return json(await estado());
+            case "estado": return json(await estado(corpo));
             case "preparar": return json(await preparar(corpo, autor));
             case "iniciar": return json(id ? await iniciar(id) : { ok: false, erro: "disparoId faltando" });
             case "pausar": {

@@ -432,14 +432,19 @@ const ESCOLAS_DISPARO_PORTAL = [
     ['BSB', 'Brasília'], ['ACL', 'Águas Claras'], ['APS', 'Anápolis'], ['BGA', 'Barra do Garças'], ['CAT', 'Catalão'],
     ['GYN', 'Goiânia Universitário'], ['JAM', 'Goiânia Jardim América'], ['STO', 'Goiânia Setor Oeste'],
     ['GAR', 'Goiânia Garavelo'], ['GY2', 'Goiânia II'], ['ELD', 'Goiânia Eldorado'], ['PER', 'Goiânia Cidade Jardim'],
-    ['ALT', 'Alto da Glória'], ['RVD', 'Rio Verde'], ['ASN', 'Asa Norte'],
+    ['ALT', 'Alto da Glória'], ['RVD', 'Rio Verde'], ['ASN', 'Asa Norte'], ['LGS', 'Lago Sul'],
 ];
-// Lago Sul (LGS) fica FORA: recebe sem divulgação (decisão do dono). Asa Norte (ASN) aberta em 04/12/2026.
+// Lago Sul (LGS) entra na cobrança a partir de dez/2026 (dono, 04/12). Asa Norte (ASN) aberta em 04/12/2026.
+// Modelo do disparo (04/12/2026, decisão do dono: Jardim América recebe o convite na campanha de 05 a 10/12).
+const MODELOS_DISPARO_PORTAL = {
+    aviso: { rotulo: 'Aviso de contribuição', ajuda: 'Modelo portal_contribuicao_disponivel: avisa o mês da contribuição a pagar pelo Portal, por Pix. Só vai a quem tem contribuição a pagar.' },
+    convite: { rotulo: 'Convite para conhecer o Portal', ajuda: 'Modelo portal_aluno_convite (marketing): "A Nova Acrópole {escola} agora tem o Portal do Aluno...", com os botões "Acessar o Portal" e "Parar mensagens". Vai só a membros, sem olhar a contribuição, e não vai a quem já entrou no Portal. Ao escolher o convite, as escolas ficam desmarcadas: marque só as que recebem o convite.' },
+};
 const ROTULO_EXCLUIDO_PORTAL = {
     emDia: 'Em dia (nada a pagar)', semWhatsapp: 'Sem celular válido', isentos: 'Isentos', semComposicao: 'Sem valor de contribuição',
     telefoneDuplicado: 'Telefone repetido (vai 1 vez)', negociando: 'Em negociação', pixAutomatico: 'Com Pix Automático',
     semPix: 'Escola sem Pix liberado', mesAntigo: 'Mês em aberto há mais de 12 meses (conferir a ficha)',
-    naoMembros: 'Alunos do 1º nível (não membros)',
+    naoMembros: 'Alunos do 1º nível (não membros)', jaEntrouNoPortal: 'Já entraram no Portal',
 };
 const ROTULO_STATUS_DISPARO = { preparado: 'Preparado', enviando: 'Enviando', pausado: 'Pausado', concluido: 'Concluído', cancelado: 'Cancelado' };
 let disparoPortalSenhaHash = null;
@@ -447,6 +452,25 @@ let disparoPortalEstado = null;
 let disparoPortalPreparado = null;
 let disparoPortalAcompanhado = null;
 let disparoPortalTimer = null;
+
+function modeloDisparoPortal() {
+    return document.getElementById('disparoPortalModelo')?.value === 'convite' ? 'convite' : 'aviso';
+}
+
+/** Troca de modelo: ajuda, "só membros" fixo no convite, escolas desmarcadas e estado do modelo consultado de novo. */
+function trocarModeloDisparoPortal() {
+    const modelo = modeloDisparoPortal();
+    const ajuda = document.getElementById('disparoPortalModeloAjuda');
+    if (ajuda) ajuda.textContent = MODELOS_DISPARO_PORTAL[modelo].ajuda;
+    const membros = document.getElementById('disparoPortalSomenteMembros');
+    if (membros) { if (modelo === 'convite') membros.checked = true; membros.disabled = modelo === 'convite'; }
+    if (modelo === 'convite') document.querySelectorAll('#disparoPortalEscolas input[type=checkbox]').forEach(c => { c.checked = false; });
+    disparoPortalPreparado = null;
+    disparoPortalEstado = null;
+    document.getElementById('disparoPortalPrevia').innerHTML = '';
+    ESCOLAS_DISPARO_PORTAL.forEach(([s]) => { const el = document.getElementById('disparoPortalN_' + s); if (el) el.textContent = ''; });
+    if (disparoPortalSenhaHash) carregarEstadoDisparoPortal();
+}
 
 async function chamarDisparoPortal(corpo) {
     const usuario = typeof usuarioLogado === 'function' ? usuarioLogado() : null;
@@ -495,7 +519,7 @@ function fecharDisparoPortal() {
 async function carregarEstadoDisparoPortal() {
     const caixa = document.getElementById('disparoPortalEstado');
     caixa.innerHTML = '<p class="filial-campo-ajuda">Consultando a Meta...</p>';
-    const r = await chamarDisparoPortal({ acao: 'estado' });
+    const r = await chamarDisparoPortal({ acao: 'estado', modelo: modeloDisparoPortal() });
     if (!r) { caixa.innerHTML = ''; return; }
     if (!r.ok) { caixa.innerHTML = `<p class="wpp-oficial-aviso" role="alert">${escapeHTML(r.erro)}</p>`; return; }
     disparoPortalEstado = r;
@@ -504,7 +528,7 @@ async function carregarEstadoDisparoPortal() {
     const qualidade = { GREEN: 'verde', YELLOW: 'amarela', RED: 'vermelha' }[s.qualidade] || (s.qualidade || '?');
     caixa.innerHTML = `
         <div class="disparo-portal-chips">
-            <span class="filial-chip ${aprovado ? 'filial-chip-ok' : 'filial-chip-alerta'}">Modelo: ${aprovado ? 'aprovado' : escapeHTML(r.modelo === 'PENDING' ? 'em análise na Meta' : r.modelo)}</span>
+            <span class="filial-chip ${aprovado ? 'filial-chip-ok' : 'filial-chip-alerta'}">Modelo ${escapeHTML(r.nomeModelo || '')}: ${aprovado ? 'aprovado' : escapeHTML(r.modelo === 'PENDING' ? 'em análise na Meta' : r.modelo)}</span>
             <span class="filial-chip ${s.qualidade === 'GREEN' ? 'filial-chip-ok' : 'filial-chip-alerta'}">Qualidade do número: ${escapeHTML(qualidade)}</span>
             <span class="filial-chip">Limite da Meta: ${Number(s.limite || 0)} pessoas/24 h</span>
             <span class="filial-chip">Já usadas nas últimas 24 h: ${Number(s.usados24h || 0)}</span>
@@ -523,8 +547,9 @@ async function prepararDisparoPortal() {
     botao.disabled = true;
     previa.innerHTML = '<p class="filial-campo-ajuda">Buscando a lista no Portal (pode levar até 1 minuto)...</p>';
     // Só membros (04/12/2026, decisão do dono): a campanha de pagamento não vai a aluno do 1º nível.
-    const somenteMembros = document.getElementById('disparoPortalSomenteMembros')?.checked !== false;
-    const r = await chamarDisparoPortal({ acao: 'preparar', filiais, somenteMembros });
+    const modelo = modeloDisparoPortal();
+    const somenteMembros = modelo === 'convite' || document.getElementById('disparoPortalSomenteMembros')?.checked !== false;
+    const r = await chamarDisparoPortal({ acao: 'preparar', filiais, somenteMembros, modelo });
     botao.disabled = false;
     if (!r) { previa.innerHTML = ''; return; }
     if (!r.ok) { previa.innerHTML = `<p class="wpp-oficial-aviso" role="alert">${escapeHTML(r.erro)}</p>`; return; }
@@ -547,17 +572,21 @@ function renderizarPreviaDisparoPortal() {
         .map(([k, n]) => `<li>${escapeHTML(ROTULO_EXCLUIDO_PORTAL[k] || k)}: <strong>${Number(n)}</strong></li>`).join('');
     const meses = Object.entries(r.porMes || {}).sort((a, b) => b[1] - a[1]).map(([m, n]) => `${escapeHTML(m)}: ${n}`).join(' · ');
     const amostra = (r.amostra || []).map(a => `<li>${escapeHTML(a.texto)}</li>`).join('');
-    const aprovado = disparoPortalEstado?.modelo === 'APPROVED';
+    // O estado consultado tem de ser o do mesmo modelo da lista (aviso ou convite).
+    const aprovado = disparoPortalEstado?.modelo === 'APPROVED' && (!r.nomeModelo || disparoPortalEstado?.nomeModelo === r.nomeModelo);
     const vagas = Number(disparoPortalEstado?.saude?.vagas ?? 0);
+    const convite = r.modelo === 'convite';
+    const custoMsg = Number(r.custoPorMensagem || 0.035).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 3 });
     previa.innerHTML = `
         <h4 class="filial-grupo">2. Conferir</h4>
-        <p style="font-size:13px;"><strong>${Number(r.naFila)}</strong> pessoa(s) vão receber o aviso${r.jaRecebeu ? ` (${r.jaRecebeu} já receberam o aviso do mesmo mês e ficam de fora)` : ''}${r.pediramParaSair ? ` · ${r.pediramParaSair} pediram para não receber mensagens e ficam de fora` : ''}. Ao lado de cada escola: quantos recebem, de quantos ativos.</p>
+        <p style="font-size:13px;"><strong>Modelo: ${escapeHTML(MODELOS_DISPARO_PORTAL[convite ? 'convite' : 'aviso'].rotulo)}</strong></p>
+        <p style="font-size:13px;"><strong>${Number(r.naFila)}</strong> pessoa(s) vão receber ${convite ? 'o convite' : 'o aviso'}${r.jaRecebeu ? ` (${r.jaRecebeu} já ${convite ? 'receberam o convite' : 'receberam o aviso do mesmo mês'} e ficam de fora)` : ''}${r.pediramParaSair ? ` · ${r.pediramParaSair} pediram para não receber mensagens e ficam de fora` : ''}. Ao lado de cada escola: quantos recebem, de quantos ativos.</p>
         ${meses ? `<p class="filial-campo-ajuda">Mês no aviso: ${meses}</p>` : ''}
         ${excl ? `<details><summary style="font-size:12px;">Quem ficou de fora e por quê</summary><ul class="disparo-portal-lista">${excl}</ul></details>` : ''}
         ${amostra ? `<details open><summary style="font-size:12px;">Como a mensagem chega (5 primeiras)</summary><ul class="disparo-portal-lista">${amostra}</ul></details>` : ''}
         <h4 class="filial-grupo">3. Enviar</h4>
         <div class="disparo-portal-confirmar">
-            <p>Enviar para <strong>${Number(r.naFila)} pessoas</strong>? Custo estimado <strong>${escapeHTML(r.custoEstimado)}</strong> (R$ 0,035 por mensagem de utilidade).</p>
+            <p>Enviar para <strong>${Number(r.naFila)} pessoas</strong>? Custo estimado <strong>${escapeHTML(r.custoEstimado)}</strong> (R$ ${custoMsg} por mensagem ${convite ? 'de marketing, estimativa a conferir na fatura da Meta' : 'de utilidade'}).</p>
             ${vagas < r.naFila ? `<p class="wpp-oficial-aviso">Limite diário da Meta: agora cabem cerca de <strong>${vagas}</strong>. Os outros ${Number(r.naFila) - vagas} ficam na fila e recebem depois, sozinhos (em geral no dia seguinte). Ninguém é perdido.</p>` : ''}
             ${aprovado ? '' : '<p class="wpp-oficial-aviso">O modelo ainda não foi aprovado pela Meta. O botão libera quando for aprovado (clique em "Consultar" de novo).</p>'}
             <label style="font-size:12px; display:flex; gap:6px; align-items:center; margin:6px 0;"><input type="checkbox" id="disparoPortalCiente" ${aprovado && r.naFila ? '' : 'disabled'}> Conferi a lista e quero enviar agora.</label>
@@ -591,7 +620,7 @@ async function carregarHistoricoDisparoPortal() {
     const caixa = document.getElementById('disparoPortalHistorico');
     if (!caixa) return;
     const { data, error } = await window.supabaseClient.from('portal_disparos')
-        .select('id, criado_em, criado_por, filiais, status, total, enviados, falhas, pulados, motivo, retomar_em, teste')
+        .select('id, criado_em, criado_por, filiais, status, total, enviados, falhas, pulados, motivo, retomar_em, teste, modelo')
         .order('id', { ascending: false }).limit(15);
     if (error) { caixa.innerHTML = `<p class="wpp-oficial-aviso">Não foi possível carregar o histórico: ${escapeHTML(error.message)}</p>`; return; }
     const lista = data || [];
@@ -599,7 +628,7 @@ async function carregarHistoricoDisparoPortal() {
     if (!disparoPortalAcompanhado && ativo) disparoPortalAcompanhado = ativo.id;
     caixa.innerHTML = lista.length ? `<table class="disparo-portal-tabela"><thead><tr><th>#</th><th>Quando</th><th>Escolas</th><th>Situação</th><th>Total</th><th>Enviados</th><th>Falhas</th><th></th></tr></thead><tbody>${lista.map(d => `
         <tr>
-            <td>${d.id}${d.teste ? ' (teste)' : ''}</td>
+            <td>${d.id}${d.teste ? ' (teste)' : ''}${d.modelo === 'portal_aluno_convite' ? '<br><small>convite</small>' : ''}</td>
             <td>${escapeHTML(new Date(d.criado_em).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}<br><small>${escapeHTML(d.criado_por || '')}</small></td>
             <td><small>${escapeHTML((d.filiais || []).length === ESCOLAS_DISPARO_PORTAL.length ? 'todas' : (d.filiais || []).join(', '))}</small></td>
             <td title="${escapeHTML(d.motivo || '')}">${escapeHTML(ROTULO_STATUS_DISPARO[d.status] || d.status)}${d.motivo && d.status !== 'concluido' ? `<br><small>${escapeHTML(String(d.motivo).slice(0, 90))}</small>` : ''}</td>
