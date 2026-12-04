@@ -12056,3 +12056,6 @@ reengajamento da escola desligado (`ia_reengajamento_janela_habilitado=false`).
 - `campanha-responder`: a lista de escolas avisa a regra; toda resposta para lead dessa escola ganha "Para falar direto
   com a escola: <contato>" (se o robô não citou); sem contato cadastrado, marca `precisa_humano` (avisa o admin).
 - `sugerir-resposta-whatsapp`: a mesma regra no contexto. Não testado ao vivo (o teste exigia chamar o envio real).
+- **Exceção (dono, 04/12/2026): o aviso de pagamento do Portal (`portal-disparo`) VAI para Alto da Glória normalmente.**
+  A regra acima vale só para as campanhas do CRM (convites, aniversários, reengajamento). O `portal-disparo` envia
+  direto pela Graph API (não passa pelo `whatsapp-send`) e `ALT` está em `ESCOLAS_DISPARO_PORTAL`; não tirar.

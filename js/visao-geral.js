@@ -659,7 +659,9 @@ async function carregarRelatorio24h() {
     if (r.fora_do_horario > 0) avisos.push(`${r.fora_do_horario} convite(s) saíram fora do horário das campanhas (antes das 8h ou depois das 20h).`);
     (r.contas || []).forEach(c => {
         if (!c.ok) avisos.push(`Número ${escapeHTML(c.numero || c.phone_number_id)}: ${escapeHTML(String(c.problema || 'com problema').slice(0, 140))}`);
-        else if (c.quality_rating && c.quality_rating !== 'GREEN') avisos.push(`Número ${escapeHTML(c.numero || '')} com qualidade ${c.quality_rating === 'YELLOW' ? 'amarela' : 'vermelha'}.`);
+        // UNKNOWN = número novo, a Meta ainda não deu nota (não é vermelho). Só RED/LOW é vermelho (04/12/2026).
+        else if (['YELLOW', 'MEDIUM'].includes(c.quality_rating)) avisos.push(`Número ${escapeHTML(c.numero || '')} com qualidade amarela.`);
+        else if (['RED', 'LOW'].includes(c.quality_rating)) avisos.push(`Número ${escapeHTML(c.numero || '')} com qualidade vermelha.`);
     });
     const contas = (r.contas || []).filter(c => c.ok).map(c =>
         `${escapeHTML(c.numero || c.phone_number_id)}: ${c.quality_rating === 'GREEN' ? 'qualidade verde' : escapeHTML(c.quality_rating || '?')}, limite ${escapeHTML(String(c.messaging_limit_tier || '').replace('TIER_', '') || '?')}/dia`).join(' · ');
