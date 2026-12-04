@@ -506,8 +506,9 @@ async function carregarEstadoDisparoPortal() {
             <span class="filial-chip ${s.qualidade === 'GREEN' ? 'filial-chip-ok' : 'filial-chip-alerta'}">Qualidade do número: ${escapeHTML(qualidade)}</span>
             <span class="filial-chip">Limite da Meta: ${Number(s.limite || 0)} pessoas/24 h</span>
             <span class="filial-chip">Já usadas nas últimas 24 h: ${Number(s.usados24h || 0)}</span>
-            <span class="filial-chip ${s.vagas > 0 ? 'filial-chip-ok' : 'filial-chip-alerta'}">Vagas agora: ${Number(s.vagas || 0)}</span>
+            <span class="filial-chip ${s.vagas > 0 ? 'filial-chip-ok' : 'filial-chip-alerta'}">Vagas agora: ${Number(s.vagas || 0)}${(r.numeros || []).length > 1 ? ' (todos os números)' : ''}</span>
         </div>
+        ${(r.numeros || []).length > 1 ? `<p class="filial-campo-ajuda">Divididos entre ${r.numeros.map(n => `${escapeHTML(n.numero)}: ${Number(n.vagas || 0)} vagas`).join(' · ')}. Quem já conversou por um número recebe por ele.</p>` : ''}
         <p class="filial-campo-ajuda">Envio das ${escapeHTML(r.horario)}. O limite conta todas as mensagens que iniciam conversa (campanhas inclusive); o que não couber hoje sai sozinho quando abrir vaga. ${aprovado ? '' : '<strong>Enquanto o modelo não for aprovado, dá para preparar e conferir a lista, mas não para enviar.</strong>'}</p>`;
     if (disparoPortalPreparado) renderizarPreviaDisparoPortal();
 }

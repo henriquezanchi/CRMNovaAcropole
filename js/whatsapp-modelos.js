@@ -34,8 +34,11 @@ function abrirModelosWhatsapp() {
     document.getElementById('overlayModalModelosWpp').classList.add('active');
     const sel = document.getElementById('modelosWppFilial');
     const filiais = (typeof filiaisDisponiveis !== 'undefined' ? filiaisDisponiveis : []).filter(f => f.ativo !== false);
+    // Números de disparo (04/12/2026, js/whatsapp-oficial.js): cada um tem a própria conta e os próprios modelos.
+    const disparos = (typeof numerosDisparoCache !== 'undefined' ? numerosDisparoCache : []).filter(c => c.estado !== 'desconectado');
     sel.innerHTML = '<option value="">Conta da agência (número compartilhado)</option>' +
-        filiais.map(f => `<option value="${escapeHTML(f.nome)}">${escapeHTML(f.nome)}</option>`).join('');
+        filiais.map(f => `<option value="${escapeHTML(f.nome)}">${escapeHTML(f.nome)}</option>`).join('') +
+        disparos.map(c => `<option value="${escapeHTML(c.filial)}">Número de disparo ${escapeHTML(c.numero_exibicao || c.phone_number_id)}</option>`).join('');
     sel.value = modelosWppFilial;
     if (modelosWppSenhaHash) carregarModelosWhatsapp();
     else document.getElementById('modelosWppLista').innerHTML = '<p class="filial-campo-ajuda">Digite a senha e clique em "Consultar a Meta".</p>';

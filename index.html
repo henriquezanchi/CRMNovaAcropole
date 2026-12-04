@@ -1063,6 +1063,10 @@
         <div class="modal-body">
             <p style="font-size:12px; color:var(--text-muted); margin-bottom:14px;">Renomeie, reordene, desative ou crie filiais. Desativar uma filial só a tira do seletor principal — os leads dela continuam intactos e podem ser reativados a qualquer momento.</p>
             <button class="btn-secondary" style="margin-bottom: 14px;" onclick="abrirModelosWhatsapp()"><i class="fa-brands fa-whatsapp"></i> Modelos de mensagem (Meta)</button>
+            <details class="filial-bloco numeros-disparo-bloco" style="margin-bottom: 14px;">
+                <summary class="filial-cabecalho"><span class="filial-nome"><i class="fa-brands fa-whatsapp"></i> Números de disparo</span><span class="filial-resumo">fora das escolas</span><i class="fa-solid fa-chevron-down filial-seta" aria-hidden="true"></i></summary>
+                <div class="filial-corpo" id="numerosDisparo"><span class="filial-campo-ajuda">Carregando...</span></div>
+            </details>
             <div id="filiaisList"></div>
             <button class="btn-secondary" style="margin-top: 12px; width:100%;" onclick="adicionarFilial()"><i class="fa-solid fa-plus"></i> Adicionar Filial</button>
         </div>

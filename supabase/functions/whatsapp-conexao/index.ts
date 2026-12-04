@@ -10,9 +10,15 @@
 //   5. pede à Meta os contatos e os últimos 6 meses de conversa do app (só pode ser pedido uma vez, até 24 h depois).
 //
 // Ações que mudam algo exigem usuário administrador do CRM e a senha dele (mesmo critério do PIN dos painéis).
+//
+// Números de disparo (04/12/2026): {acao:"conectar", disparo:true} conecta um número só de API que não é de nenhuma
+// escola (Gerenciar Filiais > Números de disparo). A linha fica com filial = "disparo:<phone_number_id>",
+// extra_campanhas = true, coexistencia = false e business_id = portfólio dono da conta (o limite da Meta é por
+// portfólio). As outras ações (usar_no_crm, registrar, desconectar, teto) recebem essa chave em `filial`.
+// {acao:"teto", filial, teto} muda o teto diário do número nas campanhas (vazio = rampa a partir de teto_inicial).
 import { corsHeaders, handleCors } from "../_shared/cors.ts";
 import { supabaseAdmin } from "../_shared/supabaseAdmin.ts";
-import { cifrarToken, decifrarToken, esquecerCacheNumeros, GRAPH_VERSION, TOKEN_PADRAO } from "../_shared/whatsapp-numeros.ts";
+import { cifrarToken, decifrarToken, ehChaveDisparo, esquecerCacheNumeros, GRAPH_VERSION, PREFIXO_DISPARO, TOKEN_PADRAO } from "../_shared/whatsapp-numeros.ts";
 
 // App que faz o cadastro incorporado (Embedded Signup). Pode ser outro app do mesmo portfólio já aprovado como
 // Provedor de Tecnologia (27/11/2026: o da Semperia), diferente do app usado pelo número da agência. Sem os
@@ -119,14 +125,19 @@ Deno.serve(async (req) => {
         return json({ ok: true, appId: await appId(), configId: CONFIG_ID || null, graphVersion: GRAPH_VERSION });
     }
 
-    const filial = typeof corpo.filial === "string" ? corpo.filial.trim() : "";
-    if (!filial) return json({ ok: false, erro: "Informe a filial." }, 400);
+    // Número de disparo (04/12/2026): fora das escolas, chave "disparo:<phone_number_id>". Conectar um novo vem com
+    // disparo = true e sem filial (a chave só existe depois que a Meta diz qual é o número).
+    const disparoNovo = acao === "conectar" && corpo.disparo === true;
+    let filial = typeof corpo.filial === "string" ? corpo.filial.trim() : "";
+    if (!filial && !disparoNovo) return json({ ok: false, erro: "Informe a filial." }, 400);
     if (!(await adminValido(corpo.usuario, corpo.senhaHash))) {
         return json({ ok: false, erro: "Só um administrador do CRM, com a senha, pode mexer na conexão do WhatsApp." }, 403);
     }
     const autor = String(corpo.usuario);
-    const { data: filialRow } = await supabaseAdmin.from("filiais").select("nome").eq("nome", filial).maybeSingle();
-    if (!filialRow) return json({ ok: false, erro: "Filial não encontrada." }, 404);
+    if (filial && !ehChaveDisparo(filial)) {
+        const { data: filialRow } = await supabaseAdmin.from("filiais").select("nome").eq("nome", filial).maybeSingle();
+        if (!filialRow) return json({ ok: false, erro: "Filial não encontrada." }, 404);
+    }
 
     if (acao === "conectar") {
         const code = String(corpo.code || "");
@@ -158,9 +169,28 @@ Deno.serve(async (req) => {
         if (!numero) return json({ ok: false, erro: "O número escolhido não está nesta conta do WhatsApp." }, 400);
         phoneNumberId = String(numero.id);
 
+        // Número de disparo: só de API (sem o app do celular), chave própria fora das escolas.
+        const ehDisparo = disparoNovo || ehChaveDisparo(filial);
+        if (ehDisparo) {
+            if (numero.is_on_biz_app === true) {
+                return json({ ok: false, erro: "Este número está no app WhatsApp Business do celular. Número de disparo precisa ser só de API (sem o app)." }, 400);
+            }
+            filial = PREFIXO_DISPARO + phoneNumberId;
+        }
+
         const { data: outra } = await supabaseAdmin.from("whatsapp_conexoes").select("filial")
             .eq("phone_number_id", phoneNumberId).neq("filial", filial).maybeSingle();
-        if (outra) return json({ ok: false, erro: `Este número já está conectado à filial ${outra.filial}.` }, 409);
+        if (outra) {
+            return json({ ok: false, erro: ehChaveDisparo(outra.filial) ? "Este número já está conectado como número de disparo."
+                : `Este número já está conectado à filial ${outra.filial}.` }, 409);
+        }
+
+        // Portfólio dono da conta: o limite da Meta é por portfólio (o rodízio soma por ele).
+        let businessId = corpo.businessId ? String(corpo.businessId) : "";
+        if (!businessId) {
+            const dono = await graph(`/${wabaId}?fields=owner_business_info`, token);
+            businessId = String(dono.dados?.owner_business_info?.id || "");
+        }
 
         // 3. App do CRM inscrito na conta da escola: as mensagens passam a chegar no whatsapp-webhook.
         const inscricao = await graph(`/${wabaId}/subscribed_apps`, token, {
@@ -169,16 +199,18 @@ Deno.serve(async (req) => {
         if (!inscricao.ok) return json({ ok: false, erro: "Não consegui ligar o recebimento de mensagens: " + mensagemErro(inscricao.dados) }, 400);
 
         // 3b. Número de API (sem app no celular): registra na Cloud API, senão fica "PENDING".
-        const coexistencia = numero.is_on_biz_app === true || corpo.coexistencia === true;
+        const coexistencia = !ehDisparo && (numero.is_on_biz_app === true || corpo.coexistencia === true);
         const registro = coexistencia ? { status: null, erro: null } : await registrarNumero(phoneNumberId, token);
 
-        // 4. Guarda a conexão. Uso no CRM sempre começa desligado.
+        // 4. Guarda a conexão. Uso no CRM sempre começa desligado. Número de disparo entra como extra das campanhas
+        // (rodízio das campanhas e dos envios automáticos do Portal), com teto da rampa de sempre (teto_campanha vazio).
         const { error } = await supabaseAdmin.from("whatsapp_conexoes").upsert({
-            filial, waba_id: wabaId, phone_number_id: phoneNumberId, business_id: corpo.businessId ? String(corpo.businessId) : null,
+            filial, waba_id: wabaId, phone_number_id: phoneNumberId, business_id: businessId || null,
             numero_exibicao: numero.display_phone_number || null, nome_verificado: numero.verified_name || null,
             coexistencia, token_cifrado: await cifrarToken(token), estado: "conectado", usar_no_crm: false,
             contatos_sincronizacao_em: null, historico_sincronizacao_em: null, historico_progresso: null, ultimo_erro: null,
             conectado_em: new Date().toISOString(), conectado_por: autor, desconectado_em: null, atualizado_em: new Date().toISOString(),
+            ...(ehDisparo ? { extra_campanhas: true } : {}),
         }, { onConflict: "filial" });
         if (error) return json({ ok: false, erro: "Não consegui guardar a conexão: " + error.message }, 500);
         esquecerCacheNumeros();
@@ -186,12 +218,28 @@ Deno.serve(async (req) => {
         // 5. Contatos e histórico do app (prazo de 24 h; só faz sentido em coexistência).
         const erros = coexistencia ? await pedirSincronizacao(filial, phoneNumberId, token) : [];
         if (registro.erro) erros.push(`Registro na API: ${registro.erro}`);
-        await registrar(filial, "whatsapp_oficial_conectado", autor, { numero: numero.display_phone_number, waba_id: wabaId, coexistencia, registro, erros_sincronizacao: erros });
-        return json({ ok: true, numero: numero.display_phone_number, nome: numero.verified_name, coexistencia, registro, errosSincronizacao: erros });
+        await registrar(filial, ehDisparo ? "whatsapp_disparo_conectado" : "whatsapp_oficial_conectado", autor,
+            { numero: numero.display_phone_number, waba_id: wabaId, business_id: businessId || null, coexistencia, registro, erros_sincronizacao: erros });
+        return json({ ok: true, filial, disparo: ehDisparo, numero: numero.display_phone_number, nome: numero.verified_name, coexistencia, registro, errosSincronizacao: erros });
     }
 
     const { data: conexao } = await supabaseAdmin.from("whatsapp_conexoes").select("*").eq("filial", filial).maybeSingle();
     if (!conexao) return json({ ok: false, erro: "Esta filial ainda não conectou o WhatsApp." }, 404);
+
+    // Teto diário do número nas campanhas (só números de disparo/extras). Vale a partir de hoje; a rampa de sempre
+    // (sobe 25/dia com 3 dias de qualidade verde, volta a teto_inicial fora do verde) continua a partir de amanhã.
+    // Vazio = começa em campanha_parametros.teto_inicial.
+    if (acao === "teto") {
+        if (!conexao.extra_campanhas) return json({ ok: false, erro: "Teto próprio só vale para número de disparo." }, 400);
+        const bruto = corpo.teto;
+        const teto = bruto === null || bruto === "" ? null : Number(bruto);
+        if (teto !== null && (!Number.isInteger(teto) || teto < 0 || teto > 100000)) return json({ ok: false, erro: "Teto inválido (número inteiro de 0 a 100000)." }, 400);
+        const hoje = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
+        await supabaseAdmin.from("whatsapp_conexoes").update({ teto_campanha: teto, teto_ajustado_em: teto === null ? null : hoje, atualizado_em: new Date().toISOString() })
+            .eq("filial", filial);
+        await registrar(filial, "whatsapp_disparo_teto", autor, { numero: conexao.numero_exibicao, de: conexao.teto_campanha, para: teto });
+        return json({ ok: true, teto });
+    }
 
     if (acao === "usar_no_crm") {
         const ligar = corpo.ligar === true;

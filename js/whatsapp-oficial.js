@@ -57,7 +57,7 @@ function carregarSdkFacebook(appId, versao) {
  * Abre o cadastro da Meta e devolve { code, sessao } quando a pessoa termina. A sessão (número, conta) chega por
  * postMessage; o código, pelo retorno do FB.login. Os dois podem chegar em qualquer ordem.
  */
-function abrirCadastroMeta(configId) {
+function abrirCadastroMeta(configId, opcoes = {}) {
     return new Promise((resolve, reject) => {
         let sessao = null;
         let code = null;
@@ -97,12 +97,10 @@ function abrirCadastroMeta(configId) {
             config_id: configId,
             response_type: 'code',
             override_default_response_type: true,
-            extras: {
-                setup: {},
-                version: 'v5',
-                featureType: 'whatsapp_business_app_onboarding',
-                sessionInfoVersion: '3',
-            },
+            // Número de disparo: fluxo padrão (número só de API, sem o app do celular); escola: coexistência.
+            extras: opcoes.disparo
+                ? { setup: {}, version: 'v5', sessionInfoVersion: '3' }
+                : { setup: {}, version: 'v5', featureType: 'whatsapp_business_app_onboarding', sessionInfoVersion: '3' },
         });
     });
 }
@@ -155,7 +153,7 @@ async function alternarUsoWhatsappOficial(nomeFilial, ligar) {
 }
 
 async function registrarWhatsappOficial(nomeFilial) {
-    const cred = await credenciaisAdminWhatsapp(`Registrar na API o número de ${nomeFilial}`);
+    const cred = await credenciaisAdminWhatsapp(`Registrar na API o ${rotuloConexaoWpp(nomeFilial)}`);
     if (!cred) return;
     const r = await chamarWhatsappConexao({ acao: 'registrar', filial: nomeFilial, ...cred });
     avisar(r.ok ? `Número registrado (status ${r.status || 'CONNECTED'}).` : 'Não foi possível registrar: ' + (r.erro || '?'));
@@ -171,11 +169,12 @@ async function sincronizarWhatsappOficial(nomeFilial) {
 }
 
 async function desconectarWhatsappOficial(nomeFilial) {
-    if (!confirm(`Desconectar o WhatsApp de ${nomeFilial} do CRM?\n\nO número continua normal no celular. As conversas já importadas ficam no CRM.`)) return;
-    const cred = await credenciaisAdminWhatsapp(`Desconectar o WhatsApp de ${nomeFilial}`);
+    const disparo = ehChaveDisparoWpp(nomeFilial);
+    if (!confirm(`Desconectar o ${rotuloConexaoWpp(nomeFilial)} do CRM?\n\n${disparo ? 'Nada mais sai nem chega por ele no CRM.' : 'O número continua normal no celular.'} As conversas já importadas ficam no CRM.`)) return;
+    const cred = await credenciaisAdminWhatsapp(`Desconectar o ${rotuloConexaoWpp(nomeFilial)}`);
     if (!cred) return;
     const r = await chamarWhatsappConexao({ acao: 'desconectar', filial: nomeFilial, ...cred });
-    avisar(r.ok ? 'Desconectado do CRM. Para tirar o número da plataforma de vez, use no app: Configurações > Conta > Plataforma Business > Desconectar.' : 'Não foi possível desconectar: ' + r.erro);
+    avisar(r.ok ? (disparo ? 'Número de disparo desconectado do CRM.' : 'Desconectado do CRM. Para tirar o número da plataforma de vez, use no app: Configurações > Conta > Plataforma Business > Desconectar.') : 'Não foi possível desconectar: ' + r.erro);
     carregarStatusWhatsappOficial();
 }
 
@@ -215,12 +214,172 @@ function htmlWhatsappOficial(nomeFilial, c) {
 
 async function carregarStatusWhatsappOficial() {
     const blocos = document.querySelectorAll('.wpp-oficial[data-filial]');
-    if (!blocos.length) return;
+    const caixaDisparo = document.getElementById('numerosDisparo');
+    if (!blocos.length && !caixaDisparo) return;
     const { data, error } = await window.supabaseClient.from('whatsapp_conexoes_status').select('*');
-    const por = new Map((data || []).map(c => [c.filial, c]));
+    // Números de disparo (chave "disparo:...") nunca aparecem como número de uma escola.
+    const por = new Map((data || []).filter(c => !ehChaveDisparoWpp(c.filial)).map(c => [c.filial, c]));
     blocos.forEach(bloco => {
         bloco.innerHTML = error
             ? `<span class="filial-campo-ajuda">Ainda indisponível (${escapeHTML(error.message)}).</span>`
             : htmlWhatsappOficial(bloco.dataset.filial, por.get(bloco.dataset.filial) || null);
     });
+    if (caixaDisparo) await renderizarNumerosDisparo(caixaDisparo, error ? null : (data || []).filter(c => ehChaveDisparoWpp(c.filial)), error);
+}
+
+/* NÚMEROS DE DISPARO (04/12/2026) ----------------------------------------------------------------------------------
+ * Números de WhatsApp que não pertencem a nenhuma escola: somam capacidade aos envios automáticos (campanhas e avisos
+ * do Portal), cada um com o limite do próprio portfólio na Meta. Ficam em whatsapp_conexoes com a chave
+ * filial = "disparo:<phone_number_id>" e extra_campanhas = true. Conectar: cadastro incorporado da Meta no fluxo de
+ * número só de API (sem o app do celular). Nada sai por eles até ligar "Usar nos disparos" (depois dos modelos
+ * aprovados e da forma de pagamento cadastrada na conta). Passo a passo: docs/conectar-numeros-whatsapp.md.
+ */
+const PREFIXO_DISPARO_WPP = 'disparo:';
+const ehChaveDisparoWpp = (filial) => String(filial || '').startsWith(PREFIXO_DISPARO_WPP);
+let numerosDisparoCache = [];
+
+/** "WhatsApp de <escola>" ou "número de disparo <número>" (para as mensagens de confirmação). */
+function rotuloConexaoWpp(filial) {
+    if (!ehChaveDisparoWpp(filial)) return `WhatsApp de ${filial}`;
+    const c = numerosDisparoCache.find(x => x.filial === filial);
+    return `número de disparo ${c?.numero_exibicao || String(filial).slice(PREFIXO_DISPARO_WPP.length)}`;
+}
+
+async function conectarNumeroDisparo() {
+    if (!configWhatsappOficial) configWhatsappOficial = await chamarWhatsappConexao({ acao: 'config' });
+    const cfg = configWhatsappOficial;
+    if (!cfg?.ok || !cfg.appId) { configWhatsappOficial = null; avisar('O app da Meta não está configurado no servidor.'); return; }
+    if (!cfg.configId) { configWhatsappOficial = null; avisar('Falta a configuração do cadastro da Meta (WHATSAPP_ES_CONFIG_ID) no servidor.'); return; }
+    const confirmou = confirm(
+        'Conectar um número de disparo (fora das escolas).\n\n' +
+        '1. O número já precisa estar na conta do WhatsApp (WABA) do portfólio, verificado por SMS ou ligação, e SEM o app WhatsApp Business no celular.\n' +
+        '2. Na janela da Meta, escolha o portfólio, a conta do WhatsApp e o número.\n' +
+        '3. Depois de conectar: "Copiar modelos da agência", esperar a aprovação, cadastrar o cartão da conta e só então ligar "Usar nos disparos".\n\nContinuar?');
+    if (!confirmou) return;
+    const cred = await credenciaisAdminWhatsapp('Conectar um número de disparo');
+    if (!cred) return;
+    try {
+        await carregarSdkFacebook(cfg.appId, VERSAO_SDK_FACEBOOK);
+        const { code, sessao } = await abrirCadastroMeta(cfg.configId, { disparo: true });
+        avisar('Conectando o número ao CRM...');
+        const r = await chamarWhatsappConexao({
+            acao: 'conectar', disparo: true, ...cred, code,
+            phoneNumberId: sessao?.phone_number_id || null,
+            wabaId: sessao?.waba_id || sessao?.messaging_account_ids?.[0] || null,
+            businessId: sessao?.business_id || null,
+        });
+        if (!r.ok) { avisar('Não foi possível conectar: ' + r.erro); return; }
+        const reg = r.registro?.erro ? `\n\nAtenção, o registro na API não terminou: ${r.registro.erro}. Use "Registrar na API".` : '';
+        avisar(`Número de disparo ${r.numero || ''} conectado (desligado). Próximo passo: "Copiar modelos da agência".${reg}`);
+    } catch (e) {
+        avisar(e.message || String(e));
+    }
+    carregarStatusWhatsappOficial();
+}
+
+async function definirTetoNumeroDisparo(chave, atual) {
+    const texto = prompt('Teto diário deste número nas campanhas (pessoas por dia).\n\nEm branco: começa no teto inicial das campanhas e sobe sozinho com a qualidade verde. ' +
+        'Os avisos do Portal não usam este teto: usam o limite da Meta do portfólio.', atual ?? '');
+    if (texto === null) return;
+    const teto = texto.trim() === '' ? null : Number(texto.trim());
+    if (teto !== null && (!Number.isInteger(teto) || teto < 0)) { avisar('Digite um número inteiro (ex.: 250) ou deixe em branco.'); return; }
+    const cred = await credenciaisAdminWhatsapp('Mudar o teto diário do número de disparo');
+    if (!cred) return;
+    const r = await chamarWhatsappConexao({ acao: 'teto', filial: chave, teto, ...cred });
+    if (!r.ok) avisar('Não foi possível salvar: ' + r.erro);
+    carregarStatusWhatsappOficial();
+}
+
+async function alternarUsoNumeroDisparo(chave, numero, ligar) {
+    const texto = ligar
+        ? `Usar o número ${numero} nos disparos?\n\nOs convites das campanhas e os avisos do Portal passam a ser divididos entre o número da agência e este. ` +
+          'Ligue só depois que os modelos estiverem APROVADOS na conta dele e o cartão estiver cadastrado em Cobrança e pagamentos.'
+        : `Parar de enviar pelo número ${numero}? Nada mais sai por ele, nem as respostas a quem escreveu para ele.`;
+    if (!confirm(texto)) { carregarStatusWhatsappOficial(); return; }
+    const cred = await credenciaisAdminWhatsapp(ligar ? 'Ligar o número nos disparos' : 'Desligar o número dos disparos');
+    if (!cred) { carregarStatusWhatsappOficial(); return; }
+    const r = await chamarWhatsappConexao({ acao: 'usar_no_crm', filial: chave, ligar, ...cred });
+    if (!r.ok) avisar('Não foi possível salvar: ' + r.erro);
+    carregarStatusWhatsappOficial();
+}
+
+async function copiarModelosNumeroDisparo(chave, numero) {
+    if (!confirm(`Copiar todos os modelos APROVADOS da agência (inclusive os do Portal) para a conta do número ${numero}? Cada um entra em análise na Meta; os que já existem lá são pulados.`)) return;
+    const cred = await credenciaisAdminWhatsapp(`Copiar os modelos da agência para ${numero}`);
+    if (!cred) return;
+    avisar('Copiando os modelos (pode levar 1 minuto)...');
+    const { data, error } = await window.supabaseClient.functions.invoke('whatsapp-modelos', { body: { acao: 'copiar', filial: chave, ...cred } });
+    let r = data;
+    if (error) {
+        let detalhe = error.message;
+        try { const j = await error.context?.json(); if (j?.erro) detalhe = j.erro; } catch (_) { /* sem corpo */ }
+        r = { ok: false, erro: detalhe };
+    }
+    if (!r?.ok) { avisar('Não deu: ' + (r?.erro || '?')); return; }
+    const ok = r.resultado.filter(x => x.status).length, pul = r.resultado.filter(x => x.pulado).length, err = r.resultado.filter(x => x.erro);
+    avisar(`${ok} modelo(s) enviado(s) para análise, ${pul} pulado(s)${err.length ? `, ${err.length} com erro: ${err.map(x => x.nome + ' (' + x.erro + ')').join('; ')}` : ''}. ` +
+        'Acompanhe a aprovação em "Modelos de mensagem (Meta)", escolhendo este número.');
+}
+
+function verModelosNumeroDisparo(chave) {
+    modelosWppFilial = chave;
+    abrirModelosWhatsapp();
+}
+
+const ROTULO_QUALIDADE_WPP = { GREEN: ['verde', 'filial-chip-ok'], YELLOW: ['amarela', 'filial-chip-alerta'], RED: ['vermelha', 'filial-chip-alerta'], UNKNOWN: ['sem avaliação', ''] };
+
+function htmlNumeroDisparo(c, saude) {
+    const chaveJs = escapeHTML(JSON.stringify(c.filial));
+    const numero = c.numero_exibicao || c.phone_number_id;
+    const numeroJs = escapeHTML(JSON.stringify(numero));
+    if (c.estado === 'desconectado') {
+        return `<div class="wpp-oficial-linha"><span class="filial-chip filial-chip-alerta">Desconectado</span> <strong>${escapeHTML(numero)}</strong>
+            <span class="filial-campo-ajuda">em ${dataCurtaWhatsappOficial(c.desconectado_em)}${c.ultimo_erro ? ' · ' + escapeHTML(c.ultimo_erro) : ''}</span></div>
+            <div class="wpp-oficial-acoes"><button type="button" class="btn-secondary" onclick="conectarNumeroDisparo()">Conectar de novo</button></div>`;
+    }
+    const [rotQual, classeQual] = ROTULO_QUALIDADE_WPP[String(saude?.quality_rating || '').toUpperCase()] || [saude?.quality_rating ? String(saude.quality_rating) : 'sem leitura ainda', ''];
+    const statusMeta = saude?.status ? String(saude.status) : '';
+    const limite = saude?.messaging_limit_tier ? String(saude.messaging_limit_tier).replace(/^TIER_/, '') : '';
+    return `
+        <div class="wpp-oficial-linha">
+            <span class="filial-chip ${c.estado === 'conectado' ? 'filial-chip-ok' : 'filial-chip-alerta'}">${c.estado === 'conectado' ? 'Conectado' : 'Com erro'}</span>
+            <strong>${escapeHTML(numero)}</strong> ${c.nome_verificado ? '· ' + escapeHTML(c.nome_verificado) : ''}
+            <span class="filial-chip ${c.usar_no_crm ? 'filial-chip-ok' : ''}">${c.usar_no_crm ? 'Nos disparos' : 'Desligado'}</span>
+        </div>
+        <div class="wpp-oficial-linha">
+            ${statusMeta ? `<span class="filial-chip ${statusMeta === 'CONNECTED' ? 'filial-chip-ok' : 'filial-chip-alerta'}" title="Situação do número na Meta">Meta: ${escapeHTML(statusMeta === 'CONNECTED' ? 'registrado' : statusMeta)}</span>` : ''}
+            <span class="filial-chip ${classeQual}" title="Qualidade do número na Meta (últimos 7 dias)">Qualidade: ${escapeHTML(rotQual)}</span>
+            ${limite ? `<span class="filial-chip" title="Limite da Meta: pessoas diferentes por 24 h, por portfólio">Limite: ${escapeHTML(limite)}/24 h</span>` : ''}
+            <span class="filial-chip" title="Teto diário deste número nas campanhas">Teto nas campanhas: ${c.teto_campanha != null ? Number(c.teto_campanha) : 'rampa (começa no teto inicial)'}</span>
+        </div>
+        <div class="wpp-oficial-detalhe">Conectado em ${dataCurtaWhatsappOficial(c.conectado_em)}${c.conectado_por ? ' por ' + escapeHTML(c.conectado_por) : ''}${saude?.verificado_em ? ' · leitura da Meta em ' + dataCurtaWhatsappOficial(saude.verificado_em) : ''}</div>
+        ${c.ultimo_erro ? `<div class="wpp-oficial-aviso">${escapeHTML(c.ultimo_erro)}</div>` : ''}
+        <label class="filial-opcao" title="Desligado: nada sai por este número.">
+            <input type="checkbox" ${c.usar_no_crm ? 'checked' : ''} onchange="alternarUsoNumeroDisparo(${chaveJs}, ${numeroJs}, this.checked)"> Usar nos disparos (campanhas e avisos do Portal)
+        </label>
+        <div class="wpp-oficial-acoes">
+            <button type="button" class="btn-secondary" onclick="registrarWhatsappOficial(${chaveJs})" title="Conclui o registro do número na Cloud API (status PENDING na Meta)">Registrar na API</button>
+            <button type="button" class="btn-secondary" onclick="copiarModelosNumeroDisparo(${chaveJs}, ${numeroJs})">Copiar modelos da agência</button>
+            <button type="button" class="btn-secondary" onclick="verModelosNumeroDisparo(${chaveJs})">Ver modelos</button>
+            <button type="button" class="btn-secondary" onclick="definirTetoNumeroDisparo(${chaveJs}, ${c.teto_campanha != null ? Number(c.teto_campanha) : 'null'})">Teto diário</button>
+            <button type="button" class="btn-secondary wpp-oficial-perigo" onclick="desconectarWhatsappOficial(${chaveJs})">Desconectar do CRM</button>
+        </div>`;
+}
+
+async function renderizarNumerosDisparo(caixa, lista, erro) {
+    const topo = `
+        <h4 class="filial-grupo">Números de disparo (fora das escolas)</h4>
+        <p class="filial-campo-ajuda">Números que só enviam os disparos automáticos (convites das campanhas e avisos do Portal), divididos com o número da agência. Cada portfólio da Meta tem o próprio limite diário. Quem já conversou por um número continua recebendo por ele.</p>
+        <button type="button" class="btn-primary" style="margin-bottom:10px;" onclick="conectarNumeroDisparo()"><i class="fa-brands fa-whatsapp"></i> Conectar número de disparo</button>`;
+    if (erro) { caixa.innerHTML = topo + `<span class="filial-campo-ajuda">Ainda indisponível (${escapeHTML(erro.message)}).</span>`; return; }
+    numerosDisparoCache = lista || [];
+    if (!numerosDisparoCache.length) { caixa.innerHTML = topo + '<p class="filial-campo-ajuda">Nenhum número de disparo conectado.</p>'; return; }
+    const ids = numerosDisparoCache.map(c => String(c.phone_number_id));
+    const { data: saudes } = await window.supabaseClient.from('whatsapp_saude_conta')
+        .select('phone_number_id, status, quality_rating, messaging_limit_tier, verificado_em')
+        .in('phone_number_id', ids).order('verificado_em', { ascending: false }).limit(ids.length * 4);
+    const ultima = new Map();
+    (saudes || []).forEach(s => { if (!ultima.has(String(s.phone_number_id))) ultima.set(String(s.phone_number_id), s); });
+    caixa.innerHTML = topo + numerosDisparoCache
+        .map(c => `<div class="wpp-oficial numero-disparo">${htmlNumeroDisparo(c, ultima.get(String(c.phone_number_id)))}</div>`).join('');
 }

@@ -6,7 +6,7 @@
 // whatsapp-conexao). O modelo criado fica em análise na Meta; o CRM só o usa depois de aprovado.
 import { corsHeaders, handleCors } from "../_shared/cors.ts";
 import { supabaseAdmin } from "../_shared/supabaseAdmin.ts";
-import { conexaoDaFilial, GRAPH_VERSION, TOKEN_PADRAO } from "../_shared/whatsapp-numeros.ts";
+import { conexaoDaFilial, GRAPH_VERSION, rotuloDoNumero, TOKEN_PADRAO } from "../_shared/whatsapp-numeros.ts";
 
 const GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
 
@@ -55,11 +55,23 @@ async function contasDoToken(token: string): Promise<string[]> {
 /** Conta e token que valem para a filial: a da escola conectada, senão a da agência. */
 async function contaDaFilial(filial: string | null): Promise<{ contas: string[]; token: string; origem: string }> {
     const escola = await conexaoDaFilial(filial);
-    if (escola?.token && escola.estado === "conectado") return { contas: [escola.wabaId], token: escola.token, origem: `WhatsApp de ${escola.filial}` };
+    if (escola?.token && escola.estado === "conectado") return { contas: [escola.wabaId], token: escola.token, origem: rotuloDoNumero(escola) };
     return { contas: await contasDoToken(TOKEN_PADRAO), token: TOKEN_PADRAO, origem: "WhatsApp da agência" };
 }
 
 const mensagemErro = (d: any) => String(d?.error?.error_user_msg || d?.error?.message || "erro desconhecido");
+
+/** Lê todas as páginas de uma listagem de modelos ({data} ou {error} da primeira página que falhar). */
+async function todosOsModelos(url: string, token: string): Promise<{ data?: any[]; error?: any }> {
+    const data: any[] = [];
+    for (let i = 0; url && i < 20; i++) {
+        const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } }).then((x) => x.json()).catch((e) => ({ error: { message: String(e) } }));
+        if (r?.error) return i === 0 ? { error: r.error } : { data };
+        data.push(...(r?.data || []));
+        url = r?.paging?.next || "";
+    }
+    return { data };
+}
 
 Deno.serve(async (req) => {
     const cors = handleCors(req);
@@ -127,12 +139,11 @@ Deno.serve(async (req) => {
         if (origem === "WhatsApp da agência") return json({ ok: false, erro: "Esta filial não tem número próprio conectado." }, 400);
         const contaAgencia = Deno.env.get("WHATSAPP_WABA_ID");
         if (!contaAgencia || !TOKEN_PADRAO) return json({ ok: false, erro: "Conta da agência não configurada (WHATSAPP_WABA_ID)." }, 500);
-        const fonte = await fetch(`${GRAPH}/${contaAgencia}/message_templates?limit=100&fields=name,status,category,language,components`, {
-            headers: { Authorization: `Bearer ${TOKEN_PADRAO}` } }).then((x) => x.json()).catch(() => ({}));
+        // Todas as páginas (04/12/2026): com mais de 100 modelos, os do Portal podiam ficar de fora da cópia.
+        const fonte = await todosOsModelos(`${GRAPH}/${contaAgencia}/message_templates?limit=100&fields=name,status,category,language,components,parameter_format`, TOKEN_PADRAO);
         if (fonte?.error) return json({ ok: false, erro: "Não consegui ler os modelos da agência: " + mensagemErro(fonte) }, 400);
         const destino = contas[0];
-        const jaTem = await fetch(`${GRAPH}/${destino}/message_templates?limit=100&fields=name,language`, {
-            headers: { Authorization: `Bearer ${token}` } }).then((x) => x.json()).catch(() => ({}));
+        const jaTem = await todosOsModelos(`${GRAPH}/${destino}/message_templates?limit=100&fields=name,language`, token);
         const existentes = new Set((jaTem?.data || []).map((t: any) => `${t.name}|${t.language}`));
         const resultado: any[] = [];
         for (const t of fonte?.data || []) {
@@ -153,7 +164,8 @@ Deno.serve(async (req) => {
             });
             const r = await fetch(`${GRAPH}/${destino}/message_templates`, {
                 method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-                body: JSON.stringify({ name: t.name, language: t.language, category: t.category, components }),
+                body: JSON.stringify({ name: t.name, language: t.language, category: t.category, components,
+                    ...(t.parameter_format === "NAMED" ? { parameter_format: "NAMED" } : {}) }),
             }).then((x) => x.json()).catch((e) => ({ error: { message: String(e) } }));
             resultado.push(r?.error ? { nome: t.name, idioma: t.language, erro: mensagemErro(r) } : { nome: t.name, idioma: t.language, status: r.status, id: r.id });
         }

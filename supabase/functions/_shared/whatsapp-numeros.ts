@@ -124,11 +124,21 @@ export async function numeroValidoParaCampanha(phoneNumberId: string): Promise<b
     return !!n && n.extra && n.usarNoCrm && n.estado === "conectado" && !!n.token;
 }
 
+/** Número de disparo (04/12/2026): conexão fora das escolas, guardada com filial = "disparo:<phone_number_id>". */
+export const PREFIXO_DISPARO = "disparo:";
+export const ehChaveDisparo = (filial: string | null | undefined) => String(filial || "").startsWith(PREFIXO_DISPARO);
+
+/** Nome do número para mensagens: "WhatsApp de <escola>" ou "número de disparo <número>". */
+export function rotuloDoNumero(n: NumeroEscola): string {
+    return ehChaveDisparo(n.filial) ? `número de disparo ${n.numeroExibicao || n.phoneNumberId}` : `WhatsApp de ${n.filial}`;
+}
+
 /** Por que este número não pode enviar agora (null = pode). */
 export async function bloqueioDoNumero(phoneNumberId: string): Promise<string | null> {
     const escola = await numeroEscolaPorId(phoneNumberId);
     if (!escola) return null;
-    if (escola.estado !== "conectado" || !escola.token) return `O WhatsApp de ${escola.filial} está desconectado do CRM.`;
+    if (escola.estado !== "conectado" || !escola.token) return `O ${rotuloDoNumero(escola)} está desconectado do CRM.`;
+    if (!escola.usarNoCrm && ehChaveDisparo(escola.filial)) return `O ${rotuloDoNumero(escola)} está desligado ("Usar nos disparos" em Gerenciar Filiais > Números de disparo).`;
     if (!escola.usarNoCrm && escola.extra) return "O número extra das campanhas ainda não foi liberado no CRM (Usar no CRM).";
     if (!escola.usarNoCrm) return `Esta conversa é do WhatsApp de ${escola.filial}. Para responder pelo CRM, ligue "Usar no CRM" em Gerenciar Filiais.`;
     return null;
