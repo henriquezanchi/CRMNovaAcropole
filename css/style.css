@@ -1796,3 +1796,7 @@ select:hover { border-color: #b9c7c2; }
     #tab-whatsapp .wpp-contact-avatar { width: 38px; height: 38px; }
     #tab-whatsapp .wpp-contact-acoes { flex-direction: row; gap: 10px; }
 }
+
+/* Modelos de mensagem abre por cima de Gerenciar Filiais (04/12/2026: "Ver modelos" abria atrás e parecia não fazer nada). */
+#overlayModalModelosWpp { z-index: calc(var(--z-modal) + 5); }
+#modalModelosWpp { z-index: calc(var(--z-modal) + 10); }
