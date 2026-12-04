@@ -12074,3 +12074,14 @@ reengajamento da escola desligado (`ia_reengajamento_janela_habilitado=false`).
 - **Exceção (dono, 04/12/2026): o aviso de pagamento do Portal (`portal-disparo`) VAI para Alto da Glória normalmente.**
   A regra acima vale só para as campanhas do CRM (convites, aniversários, reengajamento). O `portal-disparo` envia
   direto pela Graph API (não passa pelo `whatsapp-send`) e `ALT` está em `ESCOLAS_DISPARO_PORTAL`; não tirar.
+
+## Campanha de pagamento programada (04/12/2026, dono: "Programe")
+
+`portal-disparo` ação `planejar` + cron `portal-campanha-dez` (`*/10 11-21 5-10 12 *`, ou seja 8h-18h50 de Brasília, de
+05 a 10/12). Grupos em `CAMPANHA_DEZ` (1: BGA PER GAR CAT GY2 STO ELD ALT em 05; 2: RVD APS ASN em 06; 3: ACL em 07;
+4: BSB em 08, parcial desde 07; 5: GYN em 09, parcial desde 08; 6: JAM convite em 10, parcial desde 09). Um grupo só
+começa quando o anterior terminou; antes da data só se couber inteiro nas vagas (antecipação automática quando os números
+novos tiverem o modelo aprovado). Disparos marcados `criado_por = campanha-dez:<n>`; o admin recebe aviso a cada grupo.
+PARAR: `select cron.unschedule('portal-campanha-dez')` e cancelar o disparo em andamento. Lembrete do dia 10 NÃO
+programado (o índice único chave+mês impede o mesmo aviso duas vezes). Teste de 04/12: grupo 1 preparado com 178 pessoas
+e apagado (disparo 5).

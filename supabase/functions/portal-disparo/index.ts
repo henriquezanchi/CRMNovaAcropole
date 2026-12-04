@@ -290,6 +290,78 @@ async function cancelar(id: number, autor: string) {
     return { ok: true };
 }
 
+/* CAMPANHA PROGRAMADA (dono, 04/12/2026: "Programe") */
+// Campanha de pagamento de 05 a 10/12/2026, sem o dono apertar "Iniciar" (exceção registrada em docs/DECISOES.md do
+// Portal). Grupos em ordem; um grupo só começa quando o anterior terminou (concluído ou cancelado). Começa:
+//   - na data dele (com qualquer vaga; o que não couber sai sozinho no dia seguinte pelo limite de 24 h); ou
+//   - ANTES da data, se couber inteiro nas vagas de agora (antecipação: com os números novos aprovados, as vagas crescem); ou
+//   - a partir de `parcialDesde`, com vaga parcial (só Brasília, Universitário e Jardim América podem ser divididos).
+// Cada grupo é um disparo com criado_por = "campanha-dez:<n>". Para PARAR tudo: apagar o cron "portal-campanha-dez"
+// (ou cancelar o disparo em andamento no CRM; o planejador não recria um grupo cancelado).
+type GrupoCampanha = { n: number; filiais: string[]; modelo: TipoModelo; data: string; parcialDesde?: string };
+const CAMPANHA_DEZ: GrupoCampanha[] = [
+    { n: 1, filiais: ["BGA", "PER", "GAR", "CAT", "GY2", "STO", "ELD", "ALT"], modelo: "aviso", data: "2026-12-05" },
+    { n: 2, filiais: ["RVD", "APS", "ASN"], modelo: "aviso", data: "2026-12-06" },
+    { n: 3, filiais: ["ACL"], modelo: "aviso", data: "2026-12-07" },
+    { n: 4, filiais: ["BSB"], modelo: "aviso", data: "2026-12-08", parcialDesde: "2026-12-07" },
+    { n: 5, filiais: ["GYN"], modelo: "aviso", data: "2026-12-09", parcialDesde: "2026-12-08" },
+    { n: 6, filiais: ["JAM"], modelo: "convite", data: "2026-12-10", parcialDesde: "2026-12-09" },
+];
+const INICIO_CAMPANHA = "2026-12-05";
+const FIM_CAMPANHA = "2026-12-10";
+const VAGA_MINIMA_PARCIAL = 30;
+const marcaGrupo = (n: number) => `campanha-dez:${n}`;
+const hojeBR = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
+const minutoBR = () => Number(new Intl.DateTimeFormat("en-GB", { timeZone: "America/Sao_Paulo", minute: "2-digit" }).format(new Date()));
+
+async function apagarPreparado(id: number) {
+    await supabaseAdmin.from("portal_disparo_itens").delete().eq("disparo_id", id);
+    await supabaseAdmin.from("portal_disparos").delete().eq("id", id).eq("status", "preparado");
+}
+
+async function planejar(corpo: any) {
+    const hoje = hojeBR();
+    const hora = horaBrasilia();
+    if (hoje < INICIO_CAMPANHA || hoje > FIM_CAMPANHA) return { ok: true, nada: `fora da campanha (${INICIO_CAMPANHA} a ${FIM_CAMPANHA})` };
+    if (hora < HORA_INICIO || hora >= HORA_FIM - 1) return { ok: true, nada: "fora do horário" };
+    for (const g of CAMPANHA_DEZ) {
+        const { data: ds } = await supabaseAdmin.from("portal_disparos").select("id, status").eq("criado_por", marcaGrupo(g.n)).order("id", { ascending: false });
+        const atual = (ds || [])[0];
+        if (atual && ["concluido", "cancelado"].includes(atual.status)) continue;
+        if (atual && ["enviando", "pausado"].includes(atual.status)) return { ok: true, aguardando: g.n, disparoId: atual.id, status: atual.status };
+        if (atual && atual.status === "preparado") await apagarPreparado(Number(atual.id)); // sobra de tentativa anterior
+        // g é o próximo grupo: decide se começa agora.
+        const naData = hoje >= g.data;
+        const podeParcial = !!g.parcialDesde && hoje >= g.parcialDesde;
+        const nomeModelo = nomeDoModelo(g.modelo);
+        const est: any = await estado({ modelo: g.modelo });
+        const vagas = Number(est.saude?.vagas || 0);
+        if (!naData) {
+            if (vagas <= 0) return { ok: true, esperando: g.n, vagas };
+            if (podeParcial && vagas < VAGA_MINIMA_PARCIAL) return { ok: true, esperando: g.n, vagas };
+            if (!podeParcial && minutoBR() >= 10 && !corpo.forcarTentativa) return { ok: true, esperando: g.n, vagas, motivo: "antecipação tentada uma vez por hora" };
+        }
+        const prep: any = await preparar({ filiais: g.filiais, modelo: g.modelo, somenteMembros: true }, marcaGrupo(g.n));
+        if (!prep.ok) {
+            await avisarAdmin(`Campanha do Portal: o grupo ${g.n} (${g.filiais.join(", ")}) não pôde ser preparado: ${prep.erro}`);
+            return { ok: false, grupo: g.n, erro: prep.erro };
+        }
+        const naFila = Number(prep.naFila || 0);
+        if (!naData && !podeParcial && naFila > vagas) {
+            await apagarPreparado(Number(prep.disparoId));
+            return { ok: true, esperando: g.n, naFila, vagas, motivo: "não cabe inteiro antes da data" };
+        }
+        const ini: any = await iniciar(Number(prep.disparoId));
+        if (!ini.ok) {
+            await apagarPreparado(Number(prep.disparoId));
+            return { ok: false, grupo: g.n, erro: ini.erro, modelo: nomeModelo };
+        }
+        await avisarAdmin(`Campanha do Portal: começou o grupo ${g.n} (${g.filiais.join(", ")}): ${naFila} pessoas, modelo ${nomeModelo}, ${vagas} vagas agora (disparo #${prep.disparoId}).`);
+        return { ok: true, iniciado: g.n, disparoId: prep.disparoId, naFila, vagas };
+    }
+    return { ok: true, nada: "campanha concluída" };
+}
+
 /* ENVIO */
 
 type Item = { id: number; chave: string; telefone: string; nome: string; mes: string; filial: string | null; filial_nome: string; conta_repeticao: boolean };
@@ -572,6 +644,7 @@ Deno.serve(async (req) => {
             case "cancelar": return json(id ? await cancelar(id, autor) : { ok: false, erro: "disparoId faltando" });
             case "trabalhar": return json(await trabalhar(corpo));
             case "teste_admin": return json(await testeAdmin(corpo, autor));
+            case "planejar": return json(await planejar(corpo));
             default: return json({ ok: false, erro: "Ação desconhecida." }, 400);
         }
     } catch (e) {
