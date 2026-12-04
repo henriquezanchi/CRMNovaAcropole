@@ -793,8 +793,12 @@ async function rodadaAvisoPix(prazo: number) {
 }
 
 Deno.serve(async (req) => {
+    // 04/12/2026 (autorizado pelo dono): o Portal também pode chamar com a chave compartilhada PORTAL_CRM_TOKEN
+    // (lib/crm-cliente.ts do Portal), porque o FUNIL_ANALISE_TOKEN não é legível fora do CRM.
     const token = Deno.env.get("FUNIL_ANALISE_TOKEN");
-    if (!token || req.headers.get("x-funil-token") !== token) return new Response("Não autorizado", { status: 401 });
+    const tokenPortal = Deno.env.get("PORTAL_CRM_TOKEN");
+    const recebido = req.headers.get("x-funil-token");
+    if (!recebido || !((token && recebido === token) || (tokenPortal && recebido === tokenPortal))) return new Response("Não autorizado", { status: 401 });
     let corpo: any = {};
     try { corpo = await req.json(); } catch { /* */ }
     try {
