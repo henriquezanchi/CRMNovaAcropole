@@ -133,6 +133,12 @@ Deno.serve(async (req) => {
         if (erroLead || !lead) return json({ ok: false, erro: "lead_nao_encontrado" }, 404);
         const integridade = motivoIntegridadeContato(lead.tags);
         if (integridade) return json({ok:false,erro:'cadastro_em_conferencia',detalhe:{message:integridade}},409);
+        // Escola que só responde (Alto da Glória, 04/12/2026): nada por iniciativa nossa (modelo, convite,
+        // parabéns). Texto livre só sai com a janela aberta, ou seja, respondendo quem escreveu.
+        if (lead.filial && (tipo === 'template' || origemEnvio === 'campanha' || origemEnvio === 'aniversario')) {
+            const { data: escola } = await supabaseAdmin.from('filiais').select('somente_responder').eq('nome', lead.filial).maybeSingle();
+            if (escola?.somente_responder) return json({ ok: false, erro: 'escola_so_responde', detalhe: { message: `${lead.filial} não recebe mensagens por iniciativa nossa; só respondemos quem escrever.` } }, 409);
+        }
         const parabens = origemEnvio === 'aniversario' && tipo === 'template' && templateNome === 'aniversario';
         const envioCampanha = !parabens && (origemEnvio === 'campanha' || tipo === 'template');
         const inscritoUlisses = envioCampanha && lead.acompanhamento?.contato !== 'permitido' ? await temInscricaoUlisses(pessoaIdentificador, lead.historico_eventos) : false;

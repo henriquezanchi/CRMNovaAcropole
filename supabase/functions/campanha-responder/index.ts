@@ -126,9 +126,9 @@ async function descreverEvento(eventoId: number) {
     return ev;
 }
 
-async function escolasDaRegiao(filiais: string[], hojeISO: string): Promise<{ texto: string; comTurma: string[]; links: string[]; eventos: { nome: string; link: string }[] }> {
+async function escolasDaRegiao(filiais: string[], hojeISO: string): Promise<{ texto: string; comTurma: string[]; links: string[]; eventos: { nome: string; link: string }[]; soResponde: Map<string, string> }> {
     const { data: fs } = await supabaseAdmin.from("filiais")
-        .select("nome, nome_com_preposicao, endereco, link_maps_ulisses, valor_mensalidade, instagram, horario_aulas, mercurio_unidade").in("nome", filiais);
+        .select("nome, nome_com_preposicao, endereco, link_maps_ulisses, valor_mensalidade, instagram, horario_aulas, mercurio_unidade, somente_responder, contato_escola").in("nome", filiais);
     const ate = new Date(`${hojeISO}T12:00:00Z`); ate.setUTCDate(ate.getUTCDate() + 45);
     const { data: evs } = await supabaseAdmin.from("eventos")
         .select("filial, nome, tipo, data, hora, link_inscricao")
@@ -170,7 +170,11 @@ async function escolasDaRegiao(filiais: string[], hojeISO: string): Promise<{ te
         const mensalidade = Number(f.valor_mensalidade) > 0 ? `\n   Mensalidade do Curso de Filosofia para Viver: ${formatarReais(Number(f.valor_mensalidade))}` : "";
         const insta = f.instagram ? `\n   Instagram: ${f.instagram}` : "";
         const horario = f.horario_aulas ? `\n   Horário das aulas do Curso de Filosofia para Viver: ${f.horario_aulas} (o dia da semana depende da turma)` : "";
-        return `• Nova Acrópole ${f.nome_com_preposicao || f.nome} [${f.nome}]\n   Endereço: ${f.endereco || "não cadastrado (não informe endereço; ofereça o mapa)"} — mapa: ${linkMapsDaFilial(f)}${mensalidade}${horario}${insta}${linhaTurmaRecente(f.nome)}\n   Próximas atividades:\n${lista.length ? lista.join("\n") : "   - nenhuma cadastrada"}`;
+        // Escola que só responde (Alto da Glória, 04/12/2026): não convidamos por aqui; respondemos e indicamos a escola.
+        const soResp = f.somente_responder
+            ? `\n   ATENÇÃO: esta escola não faz convites por este WhatsApp. Responda o que a pessoa perguntou, sem convidar para nada, e indique o contato direto da escola: ${f.contato_escola || "(ainda não cadastrado: diga que vai passar o contato da escola)"}.`
+            : "";
+        return `• Nova Acrópole ${f.nome_com_preposicao || f.nome} [${f.nome}]\n   Endereço: ${f.endereco || "não cadastrado (não informe endereço; ofereça o mapa)"} — mapa: ${linkMapsDaFilial(f)}${mensalidade}${horario}${insta}${soResp}${linhaTurmaRecente(f.nome)}\n   Próximas atividades:\n${lista.length ? lista.join("\n") : "   - nenhuma cadastrada"}`;
     }).join("\n");
     // Escolas que têm turma nova ou aula experimental/abertura na agenda: só delas o robô pode falar de turma nova.
     const comTurma = (fs || []).filter((f: any) => linhaTurmaRecente(f.nome) || (evs || []).some((e: any) => e.filial === f.nome
@@ -181,6 +185,7 @@ async function escolasDaRegiao(filiais: string[], hojeISO: string): Promise<{ te
         comTurma,
         links: [...(evs || []).map((e: any) => e.link_inscricao), ...(fs || []).map((f: any) => f.instagram)].filter(Boolean),
         eventos: (evs || []).map((e: any) => ({ nome: String(e.nome), link: String(e.link_inscricao || ""), data: String(e.data || ""), filial: String(e.filial || "") })),
+        soResponde: new Map((fs || []).filter((f: any) => f.somente_responder).map((f: any) => [String(f.nome), String(f.contato_escola || "").trim()])),
     };
 }
 
@@ -644,7 +649,7 @@ function saudacaoDoHorario(agora = new Date()): string {
 }
 
 async function decidir(c: any, ev: any, ctx: any, conversa: string, hojeISO: string, retomada: string | null = null, mesmoDia = false) {
-    const { texto: escolas, links, eventos, comTurma } = await escolasDaRegiao(c.filiais, hojeISO);
+    const { texto: escolas, links, eventos, comTurma, soResponde } = await escolasDaRegiao(c.filiais, hojeISO);
     const fixo = c.config?.aniversario ? promptAniversario(hojeISO, escolas) : promptFixo(c, ev, hojeISO, escolas);
     const dinamico = c.config?.aniversario ? promptDinamicoAniversario(ctx, conversa, retomada) : promptDinamico(ctx, conversa, retomada);
     let r = await chamarClaude({ apiKey: ANTHROPIC_API_KEY, modelo: MODELO, blocoCacheavel: fixo, blocoDinamico: dinamico, maxTokens: 700, functionName: "campanha-responder" });
@@ -670,6 +675,15 @@ async function decidir(c: any, ev: any, ctx: any, conversa: string, hojeISO: str
         if (typeof d.resposta === "string") d.resposta = corrigirDiasDaSemana(d.resposta.replace(/\s—\s/g, ", ").replace(/\*\*/g, "").trim(), hojeISO) || null;
         // Frase fixa quando ela acha que fala com o Henrique (o ajuste de saudação cortava o "Oii, como").
         if (c.config?.aniversario && d.reconheceu_pessoa) d.resposta = "Oii, como estão as coisas? Que bom falar com você!";
+        // Escola que só responde: toda resposta leva o contato da escola; sem contato cadastrado, passa para a equipe.
+        const filialLead = String(ctx?.lead?.filial || "");
+        if (typeof d.resposta === "string" && d.resposta && soResponde.has(filialLead)) {
+            const contato = soResponde.get(filialLead) || "";
+            if (!contato) { d.precisa_humano = true; d.motivo_humano = d.motivo_humano || `${filialLead}: passar o contato da escola (não cadastrado no CRM)`; }
+            else if (!d.resposta.replace(/\D/g, "").includes(contato.replace(/\D/g, "") || "\u0000") && !d.resposta.includes(contato)) {
+                d.resposta = `${d.resposta.trim()}\n\nPara falar direto com a escola: ${contato}`;
+            }
+        }
         // Caso real 30/11 (Artur, Cidade Jardim): disse que a escola ia abrir turma sem nenhuma turma cadastrada.
         const escolaConversa = String(d.escola_preferida || ctx?.lead?.filial || "");
         d.sem_turma_cadastrada = !!escolaConversa && !comTurma.includes(escolaConversa);

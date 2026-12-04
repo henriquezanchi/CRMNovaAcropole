@@ -12039,3 +12039,15 @@ campanhas) entre o número da agência e eles. Passo a passo para o dono: `docs/
 - Testes: `tests/numeros-disparo.test.mjs` (vagas por portfólio e escolha do número). Funções a publicar:
   whatsapp-conexao, whatsapp-modelos, portal-disparo, portal-responder, campanha-whatsapp (e as que importam
   `_shared/whatsapp-numeros.ts`: whatsapp-send, whatsapp-webhook, whatsapp-saude-conta, para a mensagem nova de bloqueio).
+
+## Escola que só responde: Alto da Glória (04/12/2026)
+
+Pedido do dono: nada sai para Alto da Glória por iniciativa nossa; só respondemos quem escrever, indicando o contato
+da escola. `migracao_filial_somente_responder.sql` (JÁ RODADA): `filiais.somente_responder` (true só para Alto da
+Glória), `filiais.contato_escola` (editável em Gerenciar Filiais, campo "Contato direto da escola"; AINDA VAZIO),
+reengajamento da escola desligado (`ia_reengajamento_janela_habilitado=false`).
+- `whatsapp-send`: lead dessa escola recusa modelo e envio com origem campanha/aniversário (`escola_so_responde`).
+- `parabenizar-aniversariantes`: só filiais com `somente_responder=false`.
+- `campanha-responder`: a lista de escolas avisa a regra; toda resposta para lead dessa escola ganha "Para falar direto
+  com a escola: <contato>" (se o robô não citou); sem contato cadastrado, marca `precisa_humano` (avisa o admin).
+- `sugerir-resposta-whatsapp`: a mesma regra no contexto. Não testado ao vivo (o teste exigia chamar o envio real).

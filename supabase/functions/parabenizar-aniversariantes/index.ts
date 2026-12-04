@@ -50,7 +50,8 @@ Deno.serve(async (req) => {
         supabaseAdmin.from("leads_inscricoes")
             .select('"pessoaIdentificador", "pessoaNome", como_prefere_ser_chamado, filial, "pessoaTelefoneDDD", "pessoaTelefoneNumero", lixeira_em')
             .in("pessoaIdentificador", ids),
-        supabaseAdmin.from("filiais").select("nome, nome_com_preposicao").eq("ativo", true),
+        // Escola que só responde (Alto da Glória, 04/12/2026) não recebe parabéns.
+        supabaseAdmin.from("filiais").select("nome, nome_com_preposicao").eq("ativo", true).eq("somente_responder", false),
     ]);
     const preposicao = new Map((filiais || []).map((f: any) => [f.nome, f.nome_com_preposicao || `de ${f.nome}`]));
 

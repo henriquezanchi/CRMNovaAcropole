@@ -146,10 +146,12 @@ async function montarContextoCRM(pessoaIdentificador: string, filial: string | n
     if (filial) {
         const { data: filialRow } = await supabaseAdmin
             .from("filiais")
-            .select("nome_com_preposicao, endereco, valor_mensalidade, link_maps_ulisses")
+            .select("nome_com_preposicao, endereco, valor_mensalidade, link_maps_ulisses, somente_responder, contato_escola")
             .eq("nome", filial)
             .maybeSingle();
         if (filialRow) {
+            // Escola que só responde (Alto da Glória, 04/12/2026).
+            if (filialRow.somente_responder) partes.push(`ATENÇÃO: esta escola não faz convites por este WhatsApp. Responda o que a pessoa perguntou, sem convidar para nada, e indique o contato direto da escola: ${filialRow.contato_escola || "(ainda não cadastrado: diga que vai passar o contato da escola)"}.`);
             // Pedido do usuário (2026-10-01, achado testando ao vivo): a IA
             // gerou "Estamos aqui do Setor Oeste" (errado) usando a
             // preposição crua — agora a frase pronta já vem com "na"/"no"
