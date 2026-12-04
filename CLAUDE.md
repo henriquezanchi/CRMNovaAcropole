@@ -12003,3 +12003,39 @@ Pedido do dono: guardar um atendimento do Portal "na gaveta", marcando como conc
 - Tela (`js/whatsapp-portal.js`): índices no topo da seção Portal com período Hoje/7 dias/Mês (padrão Mês), abas
   "Conversas" e "Gaveta (concluídos)", botão "Concluir" (ou "Reabrir" na gaveta) no cabeçalho da conversa, chips
   "Chamado aberto"/"Concluído". Sem a migração no banco, nada disso aparece e a lista fica como antes.
+
+## Números de disparo do WhatsApp, fora das escolas (04/12/2026)
+
+Pedido do dono: conectar números de WhatsApp que não são de nenhuma escola e dividir os envios automáticos (Portal e
+campanhas) entre o número da agência e eles. Passo a passo para o dono: `docs/conectar-numeros-whatsapp.md`.
+- **Sem SQL novo.** Reaproveita `whatsapp_conexoes`: chave `filial = 'disparo:<phone_number_id>'`, `extra_campanhas =
+  true`, `coexistencia = false`, `business_id` = portfólio dono da conta (lido de `owner_business_info` se a janela da
+  Meta não devolver). As telas de escola ignoram as chaves `disparo:` (`carregarStatusWhatsappOficial()`).
+- `whatsapp-conexao`: `{acao:"conectar", disparo:true}` (sem filial; recusa número que está no app do celular),
+  `{acao:"teto", filial, teto}` (teto diário do extra nas campanhas; vale hoje, a rampa segue amanhã; vazio = rampa a
+  partir de `teto_inicial`). Chave `disparo:` não precisa existir em `filiais`.
+- Tela (`js/whatsapp-oficial.js`, bloco "Números de disparo" em Gerenciar Filiais, `#numerosDisparo`): Conectar (cadastro
+  incorporado sem `featureType`, fluxo só de API), estado, situação/qualidade/limite da última leitura de
+  `whatsapp_saude_conta`, Registrar na API, Copiar modelos da agência, Ver modelos (o seletor de "Modelos de mensagem"
+  lista os números de disparo), Teto diário, "Usar nos disparos" (= `usar_no_crm`), Desconectar.
+- `_shared/numeros-disparo.ts`: rodízio dos envios automáticos do Portal. Agência + extras conectados, com token, "usar"
+  ligado e com o modelo APROVADO na WABA deles; qualidade vermelha ou status ≠ CONNECTED ficam fora. **Vagas por
+  portfólio** (limite − reserva − tudo o que os números do mesmo portfólio usaram em 24 h). **Conversa não troca de
+  número**: última mensagem com o telefone (`chave_telefone`) nos últimos 7 dias por um número do rodízio = só ele
+  (sem vaga, espera); depois disso ele é só o preferido.
+- `portal-disparo`: trabalhador usa o rodízio (busca até 3× o lote para quem espera não travar a fila); qualidade
+  vermelha da AGÊNCIA continua parando tudo e avisando; agência fora do ar sai do rodízio; erro de conta de um extra
+  tira só ele da rodada. `estado` devolve `saude` da agência + `saude.vagas` (todos) + `numeros[]` (a tela do Portal
+  mostra a divisão).
+- `portal-responder` (aviso de Pix em aberto): número da conversa ou o de mais folga; sem vaga, agência (a cobrança já
+  foi reservada no Portal). Rodízio montado antes de pedir os itens ao Portal.
+- `campanha-whatsapp`: rodízio já existia (28/11) e funciona com vários extras; agora o limite é somado **por
+  portfólio** (`usadosNoPortfolio`, `capacidadePorPortfolio` no planejamento) e o convite prefere o último número que
+  falou com a pessoa, se tiver vaga e o modelo.
+- `whatsapp-modelos` (`copiar`): lê todas as páginas (antes só 100) e mantém `parameter_format` NAMED.
+  `whatsapp-numeros.ts`: `PREFIXO_DISPARO`, `ehChaveDisparo()`, `rotuloDoNumero()` (mensagens "número de disparo X").
+- O +55 62 3190-2994 (linha de Barra, `extra_campanhas = true`, `usar_no_crm = false`) **não é mais usado** (decisão do
+  dono, outro projeto): continua desligado e não aparece no bloco de disparo.
+- Testes: `tests/numeros-disparo.test.mjs` (vagas por portfólio e escolha do número). Funções a publicar:
+  whatsapp-conexao, whatsapp-modelos, portal-disparo, portal-responder, campanha-whatsapp (e as que importam
+  `_shared/whatsapp-numeros.ts`: whatsapp-send, whatsapp-webhook, whatsapp-saude-conta, para a mensagem nova de bloqueio).
