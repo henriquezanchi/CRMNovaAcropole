@@ -17,7 +17,7 @@
 //   - {acao:"simular", telefone? | admin:true, texto? | botao?, pix?, aluno?, enviar_admin?}: monta a resposta sem
 //     gravar nada; com enviar_admin=true manda o resultado SÓ para o WhatsApp do administrador (teste).
 //   - {acao:"criar_modelo"}: envia à Meta o modelo portal_contribuicao_disponivel (UTILITY, pt_BR, 3 botões).
-//   - {acao:"status_modelo", modelo?:"pix"|"pix_carrinho"|"convite"}: situação do modelo na Meta.
+//   - {acao:"status_modelo", modelo?:"pix"|"pix_carrinho"|"convite"|"contribuicao_recebida"}: situação do modelo na Meta.
 //
 // Aviso de Pix em aberto (02/12/2026, autorizado pelo dono; modelo portal_pix_em_aberto, UTILITY, pt_BR):
 //   - Disparo: {acao:"aviso_pix"} pelo cron próprio (migracao_portal_aviso_pix.sql, a cada 5 min das 9h às 20h) e
@@ -38,6 +38,12 @@
 //   {acao:"criar_modelo", modelo:"pix_carrinho"}.
 // Convite (03/12/2026): terceiro modelo, portal_aluno_convite (MARKETING), criado uma única vez pelo mesmo mecanismo; só
 //   criação, sem envio. Recriar à mão: {acao:"criar_modelo", modelo:"convite"}.
+// Contribuição recebida (04/12/2026, caso Bia, decisão do dono): quando o Portal confirma um mês pago e a pessoa ainda
+//   tem outro em aberto, ele chama {acao:"contribuicao_recebida", telefone, chave, primeiroNome, mesPago, valorPago,
+//   mesFalta, valorFalta, referencia} (cabeçalho x-funil-token, lib/crm-cliente.ts do Portal). Sai o modelo UTILITY
+//   portal_contribuicao_recebida ("Recebemos sua contribuição de {{2}} ({{3}}). Ainda falta {{4}} ({{5}}).", botão
+//   "Pagar pelo Portal") SÓ se ele estiver aprovado (modeloPixAprovado); senão responde {ok:false, pulado}. Respeita
+//   portal_nao_contatar e "Não Contatar". O modelo NÃO é criado sozinho: {acao:"criar_modelo", modelo:"contribuicao_recebida"}.
 // Números de disparo (04/12/2026): o aviso de Pix sai pelo número da conversa com a pessoa ou pelo de mais folga entre a
 //   agência e os números de disparo liberados com o modelo aprovado (_shared/numeros-disparo.ts); sem vaga, pela agência.
 //   As respostas do robô seguem saindo pelo número em que a pessoa escreveu (whatsapp-send).
@@ -47,7 +53,7 @@ import { supabaseAdmin } from "../_shared/supabaseAdmin.ts";
 import { chamarClaude } from "../_shared/anthropic.ts";
 import { montarHistoricoWpp } from "../_shared/historico-wpp.ts";
 import { ehRespostaAutomatica } from "../_shared/resposta-automatica.ts";
-import { chamarPortal, chaveTelefone, contatoDoPortal, MODELO_CONVITE_PORTAL, MODELO_PIX_CARRINHO_EM_ABERTO, MODELO_PIX_EM_ABERTO, MODELO_PORTAL, NOME_ROBO_PORTAL } from "../_shared/portal.ts";
+import { chamarPortal, chaveTelefone, contatoDoPortal, MODELO_CONTRIBUICAO_RECEBIDA, MODELO_CONVITE_PORTAL, MODELO_PIX_CARRINHO_EM_ABERTO, MODELO_PIX_EM_ABERTO, MODELO_PORTAL, NOME_ROBO_PORTAL } from "../_shared/portal.ts";
 import { NOME_TABELA_LEADS, NOME_TABELA_MENSAGENS } from "../_shared/supabaseAdmin.ts";
 import { temTagNaoContatar } from "../_shared/preferencia-contato.ts";
 import { GRAPH_VERSION, PHONE_ID_PADRAO, TOKEN_PADRAO } from "../_shared/whatsapp-numeros.ts";
@@ -517,6 +523,29 @@ const DEFINICAO_MODELO_CONVITE = {
     ],
 };
 
+// Confirmação depois do pagamento (04/12/2026, caso Bia): UTILITY, texto decidido pelo dono. Um botão só (link).
+// NÃO entra em MODELOS_AUTOMATICOS: é criado à mão ({acao:"criar_modelo", modelo:"contribuicao_recebida"}).
+const DEFINICAO_MODELO_CONTRIBUICAO_RECEBIDA = {
+    name: MODELO_CONTRIBUICAO_RECEBIDA,
+    language: "pt_BR",
+    category: "UTILITY",
+    components: [
+        {
+            type: "BODY",
+            text: "Olá, {{1}}! Recebemos sua contribuição de {{2}} ({{3}}). Obrigado! Ainda falta {{4}} ({{5}}). Se quiser, já pode pagar pelo Portal.",
+            example: { body_text: [["Maria", "novembro", "R$ 311", "dezembro", "R$ 296"]] },
+        },
+        {
+            type: "BUTTONS",
+            buttons: [{ type: "URL", text: "Pagar pelo Portal", url: "https://aluno.acropolebrasil.com.br/pagar" }],
+        },
+    ],
+};
+
+function textoModeloContribuicaoRecebida(nome: string, mesPago: string, valorPago: string, mesFalta: string, valorFalta: string) {
+    return `Olá, ${nome}! Recebemos sua contribuição de ${mesPago} (${valorPago}). Obrigado! Ainda falta ${mesFalta} (${valorFalta}). Se quiser, já pode pagar pelo Portal.`;
+}
+
 // Modelos criados uma única vez na rodada do cron: definição, o que dizer ao administrador e o apelido de criar_modelo.
 const MODELOS_AUTOMATICOS = [
     { definicao: DEFINICAO_MODELO_PIX, rotulo: "aviso de Pix em aberto", apelido: "pix", prefixo: "" },
@@ -655,25 +684,67 @@ async function numeroDoAviso(it: ItemAvisoPix, pools: Map<string, NumeroEnvio[]>
 async function enviarAvisoPix(it: ItemAvisoPix, cad: { pid: string | null; filial: string | null }, numero: NumeroEnvio): Promise<Envio> {
     const modelo = modeloDoAviso(it);
     const params = [it.primeiroNome, modelo === MODELO_PIX_CARRINHO_EM_ABERTO ? (it.descricao ?? it.mes) : it.mes, it.valor, it.validade];
+    return enviarModeloDoPortal({ modelo, params, texto: textoModeloPix(modelo, params[0], params[1], params[2], params[3]), telefone: it.telefone, referencia: it.chargeId }, cad, numero);
+}
+
+/** Envia um modelo do Portal pelo número escolhido e grava em mensagens_whatsapp (seção Portal; os tiques vêm pelo webhook). */
+async function enviarModeloDoPortal(m: { modelo: string; params: string[]; texto: string; telefone: string; referencia: string }, cad: { pid: string | null; filial: string | null }, numero: NumeroEnvio): Promise<Envio> {
+    const { modelo, params } = m;
     const envio = await enviarModeloPor(numero, {
-        messaging_product: "whatsapp", to: it.telefone, type: "template",
+        messaging_product: "whatsapp", to: m.telefone, type: "template",
         template: { name: modelo, language: { code: "pt_BR" }, components: [{ type: "body", parameters: params.map((t) => ({ type: "text", text: t })) }] },
     });
     if (!envio.resp) return { ok: false, erro: "falha de rede: " + envio.erroRede };
     const resp = envio.resp, j = envio.j;
     if (resp.ok && !j?.error) numero.usados24h++;
     const registro = {
-        pessoaIdentificador: cad.pid, telefone_whatsapp: it.telefone, filial: cad.filial, direcao: "saida", tipo: "template",
-        corpo_texto: textoModeloPix(modelo, params[0], params[1], params[2], params[3]), phone_number_id_meta: numero.id,
+        pessoaIdentificador: cad.pid, telefone_whatsapp: m.telefone, filial: cad.filial, direcao: "saida", tipo: "template",
+        corpo_texto: m.texto, phone_number_id_meta: numero.id,
         atendente_nome: NOME_ENVIO_AVISO_PIX,
     };
-    const extra = { template_nome: modelo, template_idioma: "pt_BR", template_params: params, portal_charge_id: it.chargeId };
+    const extra = { template_nome: modelo, template_idioma: "pt_BR", template_params: params, portal_charge_id: m.referencia };
     if (!resp.ok || j?.error) {
         await supabaseAdmin.from(NOME_TABELA_MENSAGENS).insert({ ...registro, wa_status: "falhou", wa_status_erro: j?.error ?? { message: "erro desconhecido" }, payload_bruto: { ...j, ...extra } });
         return { ok: false, erro: String(j?.error?.error_user_msg || j?.error?.message || `HTTP ${resp.status}`) };
     }
     await supabaseAdmin.from(NOME_TABELA_MENSAGENS).insert({ ...registro, wa_message_id: j.messages?.[0]?.id, wa_status: "enviado", payload_bruto: { ...j, ...extra } });
     return { ok: true };
+}
+
+/**
+ * Contribuição recebida (04/12/2026): o Portal pede, o CRM manda o modelo portal_contribuicao_recebida se ele estiver
+ * aprovado. Sem horário fixo: é a resposta a um pagamento que acabou de acontecer. O Portal já garante um pedido por
+ * pagamento (reserva em PushEnviado); aqui vale a mesma proteção de "Não Contatar" do aviso de Pix.
+ */
+async function enviarContribuicaoRecebida(corpo: any): Promise<{ ok: boolean; pulado?: string; erro?: string; numero?: string }> {
+    const campos = ["telefone", "chave", "primeiroNome", "mesPago", "valorPago", "mesFalta", "valorFalta"] as const;
+    for (const c of campos) if (typeof corpo?.[c] !== "string" || !corpo[c].trim()) return { ok: false, erro: `campo ${c} ausente` };
+    const telefone = String(corpo.telefone).replace(/\D/g, "");
+    if (!/^55\d{10,11}$/.test(telefone)) return { ok: false, erro: "telefone inválido" };
+    if (!(await modeloPixAprovado(MODELO_CONTRIBUICAO_RECEBIDA))) return { ok: false, pulado: "modelo não aprovado" };
+    const chave = String(corpo.chave);
+    const { data: fora } = await supabaseAdmin.from("portal_nao_contatar").select("chave").eq("chave", chave).limit(1);
+    if (fora && fora.length) return { ok: false, pulado: "portal_nao_contatar" };
+    const cad = await cadastroDoTelefone(chave);
+    if (cad.naoContatar) return { ok: false, pulado: "Não Contatar no cadastro" };
+    const pools = new Map<string, NumeroEnvio[]>();
+    const pool = await poolDoModelo(MODELO_CONTRIBUICAO_RECEBIDA, pools);
+    const agencia: NumeroEnvio = pool.find((n) => !n.extra) ?? { id: PHONE_ID_PADRAO, nome: "agência", extra: false, waba: null, token: TOKEN_PADRAO,
+        portfolio: "agencia", limite: 250, qualidade: "", status: "", usados24h: 0 };
+    const ultima = await ultimaConversa(chave);
+    const numero = pool.length ? (escolherNumero(pool, ultima, 10) ?? pool.find((n) => n.id === ultima?.phoneId) ?? agencia) : agencia;
+    const params = [corpo.primeiroNome, corpo.mesPago, corpo.valorPago, corpo.mesFalta, corpo.valorFalta].map((t: string) => String(t).trim().slice(0, 120));
+    const e = await enviarModeloDoPortal({
+        modelo: MODELO_CONTRIBUICAO_RECEBIDA, params, texto: textoModeloContribuicaoRecebida(params[0], params[1], params[2], params[3], params[4]),
+        telefone, referencia: String(corpo.referencia ?? ""),
+    }, cad, numero);
+    if (!e.ok) {
+        await supabaseAdmin.from("log_atividade").insert({
+            filial: "GLOBAL", acao: "portal_contribuicao_recebida_falha", autor: "portal-responder", pessoa_ids: [], detalhes: { referencia: corpo.referencia ?? null, erro: e.erro, numero: numero.nome },
+        }).then(() => {}, () => {});
+        return { ok: false, erro: e.erro };
+    }
+    return { ok: true, numero: numero.nome };
 }
 
 /**
@@ -728,8 +799,10 @@ Deno.serve(async (req) => {
     try { corpo = await req.json(); } catch { /* */ }
     try {
         if (corpo.acao === "simular") return json({ ok: true, ...(await simular(corpo)) });
-        if (corpo.acao === "criar_modelo") return json(await criarModelo(corpo.modelo === "pix" ? DEFINICAO_MODELO_PIX : corpo.modelo === "pix_carrinho" ? DEFINICAO_MODELO_PIX_CARRINHO : corpo.modelo === "convite" ? DEFINICAO_MODELO_CONVITE : DEFINICAO_MODELO));
-        if (corpo.acao === "status_modelo") return json(await statusModelo(corpo.modelo === "pix" ? MODELO_PIX_EM_ABERTO : corpo.modelo === "pix_carrinho" ? MODELO_PIX_CARRINHO_EM_ABERTO : corpo.modelo === "convite" ? MODELO_CONVITE_PORTAL : MODELO_PORTAL));
+        if (corpo.acao === "criar_modelo") return json(await criarModelo(corpo.modelo === "pix" ? DEFINICAO_MODELO_PIX : corpo.modelo === "pix_carrinho" ? DEFINICAO_MODELO_PIX_CARRINHO : corpo.modelo === "convite" ? DEFINICAO_MODELO_CONVITE : corpo.modelo === "contribuicao_recebida" ? DEFINICAO_MODELO_CONTRIBUICAO_RECEBIDA : DEFINICAO_MODELO));
+        if (corpo.acao === "status_modelo") return json(await statusModelo(corpo.modelo === "pix" ? MODELO_PIX_EM_ABERTO : corpo.modelo === "pix_carrinho" ? MODELO_PIX_CARRINHO_EM_ABERTO : corpo.modelo === "convite" ? MODELO_CONVITE_PORTAL : corpo.modelo === "contribuicao_recebida" ? MODELO_CONTRIBUICAO_RECEBIDA : MODELO_PORTAL));
+        // Contribuição recebida (04/12/2026): o Portal pede o WhatsApp "recebemos X, ainda falta Y" logo após confirmar o pagamento.
+        if (corpo.acao === "contribuicao_recebida") return json(await enviarContribuicaoRecebida(corpo));
         // Cron próprio do aviso de Pix (migracao_portal_aviso_pix.sql, a cada 5 min das 9h às 20h): o cron de sempre só
         // chama esta função quando há conversa esperando, então a criação única e o envio também rodam aqui.
         if (corpo.acao === "aviso_pix") {
