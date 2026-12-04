@@ -432,12 +432,14 @@ const ESCOLAS_DISPARO_PORTAL = [
     ['BSB', 'Brasília'], ['ACL', 'Águas Claras'], ['APS', 'Anápolis'], ['BGA', 'Barra do Garças'], ['CAT', 'Catalão'],
     ['GYN', 'Goiânia Universitário'], ['JAM', 'Goiânia Jardim América'], ['STO', 'Goiânia Setor Oeste'],
     ['GAR', 'Goiânia Garavelo'], ['GY2', 'Goiânia II'], ['ELD', 'Goiânia Eldorado'], ['PER', 'Goiânia Cidade Jardim'],
-    ['ALT', 'Alto da Glória'], ['RVD', 'Rio Verde'],
+    ['ALT', 'Alto da Glória'], ['RVD', 'Rio Verde'], ['ASN', 'Asa Norte'],
 ];
+// Lago Sul (LGS) fica FORA: recebe sem divulgação (decisão do dono). Asa Norte (ASN) aberta em 04/12/2026.
 const ROTULO_EXCLUIDO_PORTAL = {
     emDia: 'Em dia (nada a pagar)', semWhatsapp: 'Sem celular válido', isentos: 'Isentos', semComposicao: 'Sem valor de contribuição',
     telefoneDuplicado: 'Telefone repetido (vai 1 vez)', negociando: 'Em negociação', pixAutomatico: 'Com Pix Automático',
     semPix: 'Escola sem Pix liberado', mesAntigo: 'Mês em aberto há mais de 12 meses (conferir a ficha)',
+    naoMembros: 'Alunos do 1º nível (não membros)',
 };
 const ROTULO_STATUS_DISPARO = { preparado: 'Preparado', enviando: 'Enviando', pausado: 'Pausado', concluido: 'Concluído', cancelado: 'Cancelado' };
 let disparoPortalSenhaHash = null;
@@ -520,7 +522,9 @@ async function prepararDisparoPortal() {
     const previa = document.getElementById('disparoPortalPrevia');
     botao.disabled = true;
     previa.innerHTML = '<p class="filial-campo-ajuda">Buscando a lista no Portal (pode levar até 1 minuto)...</p>';
-    const r = await chamarDisparoPortal({ acao: 'preparar', filiais });
+    // Só membros (04/12/2026, decisão do dono): a campanha de pagamento não vai a aluno do 1º nível.
+    const somenteMembros = document.getElementById('disparoPortalSomenteMembros')?.checked !== false;
+    const r = await chamarDisparoPortal({ acao: 'preparar', filiais, somenteMembros });
     botao.disabled = false;
     if (!r) { previa.innerHTML = ''; return; }
     if (!r.ok) { previa.innerHTML = `<p class="wpp-oficial-aviso" role="alert">${escapeHTML(r.erro)}</p>`; return; }

@@ -7,8 +7,11 @@
 //
 // Ações (corpo JSON, campo "acao"):
 //   estado                 modelo na Meta (APPROVED/PENDING), limite/qualidade do número e vagas nas últimas 24 h.
-//   preparar {filiais[], mesesMax?}  busca /api/crm/destinatarios no Portal, cria o disparo + itens (status
-//                          preparado) e devolve contagens e as 5 primeiras linhas (só primeiro nome, mês e escola).
+//   preparar {filiais[], mesesMax?, somenteMembros?}  busca /api/crm/destinatarios no Portal, cria o disparo + itens
+//                          (status preparado) e devolve contagens e as 5 primeiras linhas (só primeiro nome, mês e
+//                          escola). somenteMembros=true (04/12/2026, decisão do dono: a campanha de pagamento vai só a
+//                          membros) pede ao Portal &somenteMembros=1; os alunos do 1º nível vêm em excluidos.naoMembros
+//                          (gravado no excluidos do disparo; a chave só existe quando o filtro foi usado).
 //   iniciar {disparoId}    preparado/pausado -> enviando e chama o trabalhador na hora.
 //   pausar / cancelar {disparoId}
 //   trabalhar {simular?, disparoId?}  o trabalhador (cron a cada minuto). Com simular=true monta tudo e não envia
@@ -181,7 +184,8 @@ async function preparar(corpo: any, autor: string) {
     const filiais = (Array.isArray(corpo.filiais) ? corpo.filiais : []).map((f: unknown) => String(f).trim().toUpperCase()).filter((f: string) => /^[A-Z0-9]{2,5}$/.test(f));
     if (!filiais.length) return { ok: false, erro: "Escolha ao menos uma escola." };
     const mesesMax = Number(corpo.mesesMax) > 0 ? `&mesesMax=${Number(corpo.mesesMax)}` : "";
-    const r = await chamarPortal(`/api/crm/destinatarios?filiais=${encodeURIComponent(filiais.join(","))}${mesesMax}`);
+    const somenteMembros = corpo.somenteMembros === true ? "&somenteMembros=1" : "";
+    const r = await chamarPortal(`/api/crm/destinatarios?filiais=${encodeURIComponent(filiais.join(","))}${mesesMax}${somenteMembros}`);
     if (r?.erro) return { ok: false, erro: String(r.erro) };
     const lista: any[] = Array.isArray(r.destinatarios) ? r.destinatarios : [];
 

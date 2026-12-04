@@ -11926,6 +11926,11 @@ nome, {{2}} mês, {{3}} escola). **O usuário aperta o botão ele mesmo**; nada 
   escola, excluídos por motivo, meses, 5 mensagens de exemplo), confirmação "Enviar para N pessoas? Custo estimado R$ X"
   (R$ 0,035/mensagem) com caixa "Conferi a lista", progresso (fila/enviados/entregues/lidos/falhas/pulados, a cada 5 s),
   Pausar/Retomar/Cancelar o resto e histórico.
+- **Só membros (04/12/2026, decisão do dono):** a campanha de pagamento vai só a membros (2º nível em diante, FV, HD,
+  dirigente ou em provacionismo: `ehMembro` em `src/lib/event-policy.ts` do Portal), escola por escola, por dia. Caixa
+  "Só membros (sem alunos do 1º nível)" marcada por padrão; o `preparar` recebe `somenteMembros` e pede ao Portal
+  `&somenteMembros=1`; os de fora aparecem em "Quem ficou de fora" como `naoMembros` (fica no `excluidos` do disparo;
+  sem coluna própria). Asa Norte (ASN) entrou na lista de escolas; Lago Sul (LGS) fica fora.
 - **Testado em 30/11:** preparar das 14 escolas (541 na fila, disparo 1, cancelado depois); trabalhador simulado (60 do
   1º lote, 0 pulados, nada mudou no banco); iniciar/pausar/cancelar num disparo vazio (2); prévia do `teste_admin` sem
   enviar; tela carregada localmente com dados fictícios. Modelo ainda PENDING: nenhum envio real, nem ao admin.
