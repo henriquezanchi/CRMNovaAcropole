@@ -33,7 +33,7 @@ O +55 62 3190-2994 **não é mais usado** (fica desligado; não conectar como n�
    aprovado na agência fica de fora; clique de novo depois (os que já existem são pulados).
 5. Com os modelos **aprovados** e o **cartão** cadastrado, ligue **Usar nos disparos**.
 6. (Opcional) **Teto diário**: quantas pessoas por dia este número pode receber nas campanhas. Em branco, começa no
-   teto inicial das campanhas (hoje 100) e sobe 25 por dia depois de 3 dias com qualidade verde.
+   teto inicial das campanhas (hoje 200) e sobe 25 por dia depois de 3 dias com qualidade verde.
 
 ## Como os envios são divididos
 
