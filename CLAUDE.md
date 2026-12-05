@@ -12111,3 +12111,4 @@ programado (o índice único chave+mês impede o mesmo aviso duas vezes). Teste 
 e apagado (disparo 5).
 
 - **"Afastado/trancou/saiu"** (05/12/2026, dono, caso Hannah/BSB): a IA devolve `acao: "afastado"` e o robô responde "Ah, compreendo! Tudo bem, vamos informar à secretaria de economia. Esperamos tê-la de volta conosco em breve." (status `ia_afastado`, vai sozinho para a gaveta). Não chama atendente só por isso.
+- **Postura do robô** (05/12/2026, dono): nunca "não pagou"/"em atraso"; é "pagamento ainda não localizado" + convite a mandar o comprovante. Pergunta de "o que está em aberto / total": lista cada mês com valor e o total, pronto na linha "Meses sem pagamento localizado, com valor" (função `emAbertoDoAluno`, total liberado em `motivoBloqueio`). Em escola sem contribuição pelo Portal (BSB) informa meses/valores e manda acertar na secretaria.

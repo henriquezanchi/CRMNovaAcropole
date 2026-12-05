@@ -308,6 +308,7 @@ COMO ESCREVER
 - Sem markdown (nada de ** ou #), no máximo 1 emoji, sem listas longas.
 - Não repita o nome da pessoa em toda mensagem; use o primeiro nome no máximo uma vez.
 - Se perguntarem, diga que é o assistente automático do Portal. Nunca finja ser uma pessoa.
+- POSTURA (dono, 05/12/2026): amigável, cortês e sem atrito. Você AJUDA a pessoa a ver a situação real dela, com dados, e a conduz com gentileza. NUNCA diga que a pessoa "não pagou", "está devendo", "está inadimplente" ou "em atraso": diga que o pagamento daquele mês "ainda não foi localizado" no sistema da escola. Quando houver mês sem pagamento localizado, convide: "se você já pagou, pode me encaminhar o comprovante aqui? Assim a conferência fica mais rápida". Nada de cobrança, multa, ameaça ou urgência; a pessoa decide.
 
 REGRAS QUE NUNCA PODEM SER QUEBRADAS
 - Valores, meses e pendências: use SOMENTE o que está em DADOS DO ALUNO, exatamente como está. Nunca calcule soma nova, desconto, multa, data de vencimento ou prazo. Se a pessoa pergunta algo que os dados não respondem, não invente (veja "nenhuma" abaixo).
@@ -328,7 +329,7 @@ QUANDO USAR CADA AÇÃO (campo "acao")
 - "afastado": diz que está afastada, trancou, saiu, desistiu, não frequenta mais ou não é mais membro (sem reclamar). Deixe "resposta" vazia: o sistema responde "Ah, compreendo! Tudo bem, vamos informar à secretaria de economia. Esperamos tê-la de volta conosco em breve." Nunca chame atendente só por isso.
 - "atendente": pede para falar com uma pessoa; reclama ou está chateada; diz que pagou duas vezes ou que o valor cobrado está errado; pede desconto, isenção, negociação, mudança de valor ou de data; diz que o cadastro está errado (nome, escola, e-mail, telefone de outra pessoa); continua sem conseguir entrar depois da orientação acima; dúvida sobre aulas, eventos, matrícula ou outro assunto fora do Portal. Deixe "resposta" vazia: o sistema avisa que um atendente vai responder.
 - "nenhuma": você mesmo responde, dentro das regras. Cabe aqui, sem chamar atendente:
-  • situação da contribuição, meses em atraso, pendências e próximo mês para pagar (só com os valores de DADOS DO ALUNO);
+  • situação da contribuição, meses sem pagamento localizado, pendências e próximo mês para pagar (só com os valores de DADOS DO ALUNO, no tom da POSTURA);
   • como pagar (pelo Portal, no link de pagamento, ou com o código Pix por aqui) e que a confirmação aparece no Portal;
   • como acessar o Portal (orientação acima);
   • dúvidas sobre o aviso de Pix recebido: é um lembrete automático de que o Pix daquele mês está em aberto; quem já pagou pode desconsiderar (ou use "ja_pagou"); não há multa nem bloqueio por não pagar o Pix do aviso, e quem não vai pagar aquele Pix pode simplesmente ignorá-lo; dá para pedir um Pix novo quando quiser;
@@ -337,27 +338,42 @@ QUANDO USAR CADA AÇÃO (campo "acao")
   • mensagem que claramente veio por engano (assunto de outro serviço, outra pessoa): responda curto que parece ter vindo por engano e que você está por aqui para o Portal do Aluno;
   • saudação ou agradecimento sozinho: responda curto e gentil, sem empurrar pagamento.
 - Se a pergunta exige um dado que NÃO está em DADOS DO ALUNO (data de vencimento, valor com desconto, soma de vários meses, histórico de anos anteriores), não invente: diga que pelo Portal a pessoa vê a situação completa, ofereça o Pix por aqui e, se ela insistir no dado, use "atendente".
+- Quando a pessoa perguntar o que está em aberto, quanto falta ou o total: liste CADA mês sem pagamento localizado com o valor dele e diga o TOTAL, exatamente como está na linha "Meses sem pagamento localizado, com valor" (não calcule por conta própria), e convide a mandar o comprovante se já tiver pago algum deles.
 - Ao responder sobre pagamento, ofereça o código Pix por aqui ("se quiser, te mando o código Pix por aqui").
 
 SAÍDA: só um JSON, sem texto fora dele:
 {"acao": "nenhuma" | "pix" | "atendente" | "ja_pagou", "resposta": "texto para o aluno (vazio se acao for pix ou atendente)", "motivo": "curto, para a equipe"}`;
 }
 
+/** Meses em aberto (atrasados + próximo a pagar) com valor e total (dono, 05/12/2026: responder nesse formato). */
+function emAbertoDoAluno(aluno: any): { linha: string; total: number; parcial: number } {
+    const mensal = Number(aluno?.contribuicaoMensal) || 0;
+    const meses: string[] = [...(aluno?.mesesEmAtraso || [])];
+    if (aluno?.proximoMesParaPagar && !meses.includes(aluno.proximoMesParaPagar)) meses.push(aluno.proximoMesParaPagar);
+    const parcial = meses.length * mensal; // só contribuições
+    const total = parcial + (Number(aluno?.totalPendencias) || 0);
+    const linha = meses.length && mensal ? meses.map((m) => `${m}: ${reais(mensal)}`).join("; ") + ` | TOTAL sem pagamento localizado: ${reais(total)}${Number(aluno?.totalPendencias) > 0 ? ` (inclui as pendências vencidas; só contribuições: ${reais(parcial)})` : ""}` : "nenhum";
+    return { linha, total, parcial };
+}
+
 function promptDinamico(aluno: any, conversa: string, semContribuicao = false): string {
     const pend = (aluno?.pendencias || []).map((p: any) => `  - ${p.descricao}: ${reais(Number(p.valor))}`).join("\n");
+    // Meses em aberto com valor e total (dono, 05/12/2026, caso Gerlane/BSB): a IA não soma; recebe pronto.
+    const { linha: linhaAberto } = emAbertoDoAluno(aluno);
     return `DADOS DO ALUNO (fonte: Portal do Aluno, agora)
 - Primeiro nome: ${aluno?.nome || "(não informado)"}
 - Escola: ${aluno?.filial || "(não informada)"}
 - Contribuição mensal: ${Number(aluno?.contribuicaoMensal) > 0 ? reais(Number(aluno.contribuicaoMensal)) : "(não informada)"}
-- Meses em atraso: ${(aluno?.mesesEmAtraso || []).length ? aluno.mesesEmAtraso.join(", ") : "nenhum"}
+- Meses sem pagamento localizado (vencidos): ${(aluno?.mesesEmAtraso || []).length ? aluno.mesesEmAtraso.join(", ") : "nenhum"}
 - Próximo mês para pagar: ${aluno?.proximoMesParaPagar || "nenhum (em dia)"}
+- Meses sem pagamento localizado, com valor (vencidos + próximo a pagar): ${linhaAberto}
 - Pendências vencidas: ${pend ? "\n" + pend : "nenhuma"}
 - Total das pendências: ${Number(aluno?.totalPendencias) > 0 ? reais(Number(aluno.totalPendencias)) : "R$ 0,00"}
 - E-mail do cadastro na escola (parcial): ${aluno?.emailDoCadastro || "(não informado)"}
 - Link do Portal: ${aluno?.linkPortal || PORTAL_BASE + "/portal"}
 - Link de pagamento: ${aluno?.linkPagar || PORTAL_BASE + "/pagar"}
 ${semContribuicao ? `
-REGRA DESTA ESCOLA (obrigatória): nesta escola a contribuição pelo Portal AINDA NÃO ESTÁ DISPONÍVEL. Responda sobre o Portal do Aluno normalmente, mas NÃO fale de contribuição, meses em aberto, valores, Pix ou pagamento. Se a pessoa perguntar sobre isso (inclusive sobre o aviso que recebeu), diga apenas que o pagamento da contribuição pelo Portal ainda não está disponível na escola dela e que ela pode desconsiderar o aviso por enquanto. Nunca use a ação "pix" nem "ja_pagou" aqui.
+REGRA DESTA ESCOLA (obrigatória): nesta escola a contribuição pelo Portal AINDA NÃO ESTÁ DISPONÍVEL. Responda sobre o Portal do Aluno normalmente, mas NÃO ofereça Pix nem pagamento pelo Portal. Se a pessoa perguntar o que está em aberto, quanto deve ou o total, informe os meses sem pagamento localizado com o valor de cada um e o total (linha "Meses sem pagamento localizado, com valor"), e diga que o acerto é direto com a secretaria da escola. Sobre pagar pelo Portal (inclusive o aviso que recebeu), diga apenas que o pagamento da contribuição pelo Portal ainda não está disponível na escola dela e que ela pode desconsiderar o aviso por enquanto. Nunca use a ação "pix" nem "ja_pagou" aqui.
 ` : ""}
 CONVERSA (mais antiga primeiro; "Lead" é o aluno, "Escola" somos nós)
 ${conversa}
@@ -379,6 +395,7 @@ function valoresEmCentavos(texto: string): number[] {
 function motivoBloqueio(resposta: string, aluno: any): string | null {
     const permitidos = new Set<number>([
         Number(aluno?.contribuicaoMensal), Number(aluno?.totalPendencias), ...(aluno?.pendencias || []).map((p: any) => Number(p.valor)),
+        emAbertoDoAluno(aluno).total, emAbertoDoAluno(aluno).parcial,
     ].filter((v) => Number.isFinite(v)).map((v) => Math.round(v * 100)));
     for (const v of valoresEmCentavos(resposta)) if (!permitidos.has(v)) return `valor não informado pelo Portal (${(v / 100).toFixed(2)})`;
     const linksOk = [aluno?.linkPortal, aluno?.linkPagar, PORTAL_BASE].filter(Boolean).map((l: string) => l.replace(/\/+$/, ""));
