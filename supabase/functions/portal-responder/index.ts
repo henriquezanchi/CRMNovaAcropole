@@ -90,6 +90,7 @@ const TEXTO_NAO_VOU_PAGAR = "Pronto, cancelado! Quando quiser pagar, é só pedi
 // "Já paguei" (dono, 05/12/2026, noite): a mesma mensagem que ele manda à mão, numa mensagem só (custo).
 const TEXTO_JA_PAGOU = "Ah, entendi! Isso acontece porque, quando o pagamento é feito direto para a escola, leva um tempo até o voluntário reconhecer e incluir no sistema. Muitas vezes é até mesmo necessário que você envie o comprovante para a escola. Mas não se preocupe: se foi pago, já já será incluído no sistema! 🙏\n\nNo próximo mês, recomendo fazer o pagamento direto no Portal, que já reconhece e registra o pagamento imediatamente, de forma automatizada, e permite que você consulte sua situação em tempo real! Além disso, o Portal conta com diversas outras funcionalidades que valem a pena conhecer. Não deixe de acessar e conferir: https://aluno.acropolebrasil.com.br/portal";
 const MENSAGENS_JA_PAGOU = [TEXTO_JA_PAGOU];
+const TEXTO_COMPROVANTE_RECEBIDO = "Recebi o comprovante, muito obrigado! Vou passar para a equipe conferir e atualizar o sistema. Pode ter sido alguma falha no lançamento, então a equipe já corrige e te avisa por aqui. 🙏";
 const TEXTO_NAO_ENCONTRADO = "Olá! Não encontrei seu cadastro no Portal do Aluno por este número de WhatsApp. Vou chamar alguém da equipe para te ajudar por aqui, tudo bem? Um atendente vai te responder em breve. 🙏";
 
 function json(body: unknown, status = 200) {
@@ -327,9 +328,9 @@ REGRAS QUE NUNCA PODEM SER QUEBRADAS
 
 QUANDO USAR CADA AÇÃO (campo "acao")
 - "pix": a pessoa quer pagar agora, pede o Pix, o código, o "copia e cola" ou o QR code. Deixe "resposta" vazia: o sistema manda o Pix certo, gerado pelo Portal.
-- "ja_pagou": diz que já pagou (na escola, por outro meio ou pelo Portal), inclusive quando diz que pagou MAS continua aparecendo em aberto ou recebeu o aviso mesmo assim, ou diz que mandou/vai mandar o comprovante. Deixe "resposta" vazia: o sistema responde "que bom, então desconsidere a mensagem". Use SEMPRE que a pessoa disser que pagou, mesmo repetindo; nunca chame atendente por isso.
+- "ja_pagou": diz SIMPLESMENTE que já pagou (na escola, por outro meio ou pelo Portal), sem questionar mês nem valor, ou diz que mandou/vai mandar o comprovante. Deixe "resposta" vazia: o sistema explica o prazo do voluntário e recomenda o Portal. Nunca chame atendente só por isso. Se a pessoa QUESTIONA (um mês específico, "pago adiantado", "não consta?", "tem algo errado", "não sabia que estava em aberto"), use "nenhuma" e siga QUANDO A PESSOA NÃO RECONHECE O ATRASO.
 - "afastado": diz que está afastada, trancou, saiu, desistiu, não frequenta mais ou não é mais membro (sem reclamar). Deixe "resposta" vazia: o sistema responde "Ah, compreendo! Tudo bem, vamos informar à secretaria de economia. Esperamos tê-la de volta conosco em breve." Nunca chame atendente só por isso.
-- "atendente": pede para falar com uma pessoa; reclama ou está chateada; diz que pagou duas vezes ou que o valor cobrado está errado; pede desconto, isenção, negociação, mudança de valor ou de data; diz que o cadastro está errado (nome, escola, e-mail, telefone de outra pessoa); continua sem conseguir entrar depois da orientação acima; dúvida sobre aulas, eventos, matrícula ou outro assunto fora do Portal. Deixe "resposta" vazia: o sistema avisa que um atendente vai responder.
+- "atendente": pede para falar com uma pessoa; está chateada ou reclama mesmo depois da explicação; diz que pagou duas vezes; insiste que o valor está errado depois de ver os meses; pede desconto, isenção, negociação, mudança de valor ou de data; diz que o cadastro está errado (nome, escola, e-mail, telefone de outra pessoa); continua sem conseguir entrar depois da orientação acima; dúvida sobre aulas, eventos, matrícula ou outro assunto fora do Portal. Deixe "resposta" vazia: o sistema avisa que um atendente vai responder.
 - "nenhuma": você mesmo responde, dentro das regras. Cabe aqui, sem chamar atendente:
   • situação da contribuição, meses sem pagamento localizado, pendências e próximo mês para pagar (só com os valores de DADOS DO ALUNO, no tom da POSTURA);
   • como pagar (pelo Portal, no link de pagamento, ou com o código Pix por aqui) e que a confirmação aparece no Portal;
@@ -342,6 +343,16 @@ QUANDO USAR CADA AÇÃO (campo "acao")
 - Se a pergunta exige um dado que NÃO está em DADOS DO ALUNO (data de vencimento, valor com desconto, soma de vários meses, histórico de anos anteriores), não invente: diga que pelo Portal a pessoa vê a situação completa, ofereça o Pix por aqui e, se ela insistir no dado, use "atendente".
 - Quando a pessoa perguntar o que está em aberto, quanto falta ou o total: liste CADA mês sem pagamento localizado com o valor dele e diga o TOTAL, exatamente como está na linha "Meses sem pagamento localizado, com valor" (não calcule por conta própria), e convide a mandar o comprovante se já tiver pago algum deles.
 - Ao responder sobre pagamento, ofereça o código Pix por aqui ("se quiser, te mando o código Pix por aqui").
+
+QUANDO A PESSOA NÃO RECONHECE O ATRASO (o caso mais comum; aprendido das respostas do Henrique, 05/12/2026)
+Ela recebeu o aviso de um mês antigo e diz que pagou, que paga adiantado, que "não consta?" ou que não sabia. Quase sempre é prazo ou falha de lançamento dos voluntários da escola, ou ela não sabia da regra. Responda em "nenhuma", assim, com no máximo 5 frases curtas:
+1. Acolha sem culpar: "Imagino que tenha pago direto para a escola; nesse caso leva um tempo até o voluntário incluir no sistema, e pode haver falha no lançamento".
+2. Explique a regra, se ela acha que paga adiantado: cada pagamento abate o mês MAIS ANTIGO em aberto; por isso um pagamento feito no fim do mês pode ter coberto o mês anterior.
+3. Mostre os dados, exatamente da linha "Meses sem pagamento localizado, com valor": quais meses e valores. O mês atual NÃO está atrasado: o aviso é só de que já dá para pagar pelo Portal.
+4. Peça os comprovantes desses meses por aqui ("caso já tenha realizado, me envia o comprovante, por gentileza! Pode ter sido alguma falha no sistema, e a equipe já corrige"). Se o valor pago parece maior que a contribuição, pergunte se ela paga também para outra pessoa.
+5. Feche gentil ("qualquer dúvida, estou por aqui"). A recomendação do Portal pode vir depois, quando a situação estiver esclarecida.
+Exemplo: "Imagino que tenha pago direto para a escola; às vezes o voluntário leva um tempo para incluir, ou houve falha no lançamento. Aqui, cada pagamento abate o mês mais antigo em aberto, e ainda não localizamos julho/2026 (R$ 180,00) nem agosto/2026 (R$ 180,00). Se puder, me envia os comprovantes desses meses por aqui, que a equipe confere e corrige. Dezembro está dentro do prazo, viu? 😊"
+Outras respostas do Henrique que valem como padrão: "para onde vai o Pix" = por enquanto cai na conta centralizadora do Portal (Barra do Garças) e é repassado à escola da pessoa, até as contas da escola serem ligadas; "o link do Asaas por e-mail continua?" = continua por enquanto, e dá para pagar pelo canal que preferir, mas pelo Portal o pagamento é reconhecido na hora e a pessoa deixa de receber avisos.
 
 SAÍDA: só um JSON, sem texto fora dele:
 {"acao": "nenhuma" | "pix" | "atendente" | "ja_pagou", "resposta": "texto para o aluno (vazio se acao for pix ou atendente)", "motivo": "curto, para a equipe"}`;
@@ -573,8 +584,15 @@ async function responder(chave: string, mensagemId: number | null, esperaSegundo
         const telefoneMidia = String(ultima.telefone_whatsapp);
         const jaPediu = msgs.some((m: any) => m.direcao === "saida" && String(m.corpo_texto || "") === TEXTO_MIDIA
             && Date.now() - new Date(m.criado_em).getTime() < 24 * 3600_000);
+        // Comprovante (dono, 05/12/2026, noite, "aprenda com as minhas respostas"): quem tem mês sem pagamento localizado
+        // mandou o comprovante para a equipe conferir e corrigir o lançamento; acusa o recebimento e passa ao atendente.
+        // Quem está em dia recebe a explicação do prazo do voluntário.
+        const alunoMidia: any = Deno.env.get("CONFERIR_FICHA_JA_PAGOU") !== "1" ? await chamarPortal("/api/crm/aluno", { telefone: telefoneMidia }).catch(() => null) : null;
+        const temAberto = !!(alunoMidia?.encontrado && (alunoMidia.mesesEmAtraso || []).length);
         const planoMidia: Plano = Deno.env.get("CONFERIR_FICHA_JA_PAGOU") !== "1"
-            ? { acao: "ja_pagou", mensagens: MENSAGENS_JA_PAGOU, status: "ja_pagou_confirmado", detalhe: { comprovante: ultima.tipo } }
+            ? temAberto
+                ? { acao: "atendente", mensagens: [TEXTO_COMPROVANTE_RECEBIDO], motivo: `comprovante recebido; meses sem pagamento localizado: ${(alunoMidia.mesesEmAtraso || []).join(", ")}`, status: "comprovante_para_conferir", detalhe: { comprovante: ultima.tipo } }
+                : { acao: "ja_pagou", mensagens: MENSAGENS_JA_PAGOU, status: "ja_pagou_confirmado", detalhe: { comprovante: ultima.tipo } }
             : jaPediu
             ? { acao: "atendente", mensagens: [], motivo: "mandou imagem/arquivo de novo, sem descrever por escrito", status: "midia_atendente" }
             : { acao: "responder", mensagens: [TEXTO_MIDIA], status: "midia_pediu_texto" };
