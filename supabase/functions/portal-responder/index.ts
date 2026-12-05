@@ -73,6 +73,8 @@ const TEXTO_MIDIA = "Sou o atendente virtual do Portal e não consigo ver imagen
 // sozinho" confunde; a pessoa lê "cancelado"). Por dentro nada muda: o Portal marca o Pix como "expirado" e ele vence
 // sozinho na Cora, sem cancelar lá (R$ 0,30 por cancelamento).
 const TEXTO_NAO_VOU_PAGAR = "Pronto, cancelado! Quando quiser pagar, é só pedir um novo Pix por aqui ou pelo Portal.";
+// "Já paguei" (dono, 05/12/2026, caso Sara/ELD na campanha): não chama atendente; responde e mantém o robô ligado.
+const TEXTO_JA_PAGOU = "Ótimo, então pode desconsiderar o aviso! 🙏\nSe o pagamento foi feito diretamente na sua escola, pode levar alguns dias para aparecer no Portal. Até lá, desconsidere os lembretes.";
 const TEXTO_NAO_ENCONTRADO = "Olá! Não encontrei seu cadastro no Portal do Aluno por este número de WhatsApp. Vou chamar alguém da equipe para te ajudar por aqui, tudo bem? Um atendente vai te responder em breve. 🙏";
 
 function json(body: unknown, status = 200) {
@@ -87,8 +89,10 @@ function reais(v: number): string {
 const semAcento = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
 
 /** Botões do modelo (e textos equivalentes curtos). */
-function intencaoDireta(texto: string, tipo: string): "pix" | "atendente" | "nao_vou_pagar" | null {
+function intencaoDireta(texto: string, tipo: string): "pix" | "atendente" | "nao_vou_pagar" | "ja_pagou" | null {
     const t = semAcento(texto);
+    // "Já paguei" curto e sem reclamação (05/12/2026): resposta fixa, sem atendente. Frases longas vão para a IA.
+    if (t.length <= 80 && /\b(ja|já)? ?(paguei|pago|pagou|quitei|quitado|realizad[oa]|efetuad[oa]|feito)\b/.test(t) && /pag|quit/.test(t) && !/n[aã]o|nao|mas|porem|errad|cobran|ainda|aparec|consta/.test(t)) return "ja_pagou";
     // Botão do aviso de Pix em aberto (02/12/2026). Vem antes do "pix" por segurança, caso o texto do botão mude.
     if (/^nao vou pagar( este)?$/.test(t) || (tipo === "botao" && /nao vou pagar/.test(t))) return "nao_vou_pagar";
     if (/^(receber )?(o )?codigo (do )?pix$/.test(t) || (tipo === "botao" && /pix/.test(t))) return "pix";
@@ -136,7 +140,7 @@ async function avisarAdmin(texto: string): Promise<void> {
 
 /* DECISÕES */
 
-type Plano = { acao: "pix" | "atendente" | "responder" | "nada" | "nao_vou_pagar"; mensagens: string[]; motivo?: string; status: string; detalhe?: unknown };
+type Plano = { acao: "pix" | "atendente" | "responder" | "nada" | "nao_vou_pagar" | "ja_pagou"; mensagens: string[]; motivo?: string; status: string; detalhe?: unknown };
 
 /** Pix pelo Portal: mês/valor, código sozinho e uma linha final. Sem Pix, explica e (no erro) chama atendente. */
 async function planoPix(telefone: string, pixSimulado?: any): Promise<Plano> {
@@ -202,12 +206,13 @@ REGRAS QUE NUNCA PODEM SER QUEBRADAS
 
 QUANDO USAR CADA AÇÃO (campo "acao")
 - "pix": a pessoa quer pagar agora, pede o Pix, o código, o "copia e cola" ou o QR code. Deixe "resposta" vazia: o sistema manda o Pix certo, gerado pelo Portal.
-- "atendente": pede para falar com uma pessoa; reclama ou está chateada; diz que já pagou e aparece em aberto; pede desconto, isenção, negociação, mudança de valor ou de data; trancamento ou saída; continua sem conseguir entrar depois da orientação acima; dúvida sobre aulas, eventos ou outro assunto fora do Portal; você não tem certeza da resposta. Deixe "resposta" vazia: o sistema avisa que um atendente vai responder.
+- "ja_pagou": diz que já pagou (na escola, por outro meio ou pelo Portal) e NÃO reclama. Deixe "resposta" vazia: o sistema responde que pode desconsiderar e que pagamento feito na escola leva alguns dias para aparecer.
+- "atendente": pede para falar com uma pessoa; reclama ou está chateada (ex.: pagou e insiste que está errado); pede desconto, isenção, negociação, mudança de valor ou de data; trancamento ou saída; continua sem conseguir entrar depois da orientação acima; dúvida sobre aulas, eventos ou outro assunto fora do Portal; você não tem certeza da resposta. Deixe "resposta" vazia: o sistema avisa que um atendente vai responder.
 - "nenhuma": você mesmo responde, dentro das regras (situação da contribuição, meses em aberto, pendências, como acessar o Portal, como pagar pelo Portal). Saudação ou agradecimento sozinho: responda curto e gentil, sem empurrar pagamento.
 - Ao responder sobre pagamento, ofereça o código Pix por aqui ("se quiser, te mando o código Pix por aqui").
 
 SAÍDA: só um JSON, sem texto fora dele:
-{"acao": "nenhuma" | "pix" | "atendente", "resposta": "texto para o aluno (vazio se acao for pix ou atendente)", "motivo": "curto, para a equipe"}`;
+{"acao": "nenhuma" | "pix" | "atendente" | "ja_pagou", "resposta": "texto para o aluno (vazio se acao for pix ou atendente)", "motivo": "curto, para a equipe"}`;
 }
 
 function promptDinamico(aluno: any, conversa: string): string {
@@ -274,6 +279,7 @@ async function planoClaude(telefone: string, conversa: string, alunoSimulado?: a
     const acao = String(d.acao || "").toLowerCase();
     if (acao === "pix") return { ...(await planoPix(telefone, pixSimulado)), detalhe: { ia: d } };
     if (acao === "atendente") return { acao: "atendente", mensagens: [], motivo: String(d.motivo || "a IA pediu atendente").slice(0, 300), status: "ia_atendente", detalhe: { ia: d } };
+    if (acao === "ja_pagou") return { acao: "ja_pagou", mensagens: [TEXTO_JA_PAGOU], status: "ia_ja_pagou", detalhe: { ia: d } };
     const resposta = String(d.resposta || "").replace(/\*\*/g, "").replace(/\s—\s/g, ", ").trim();
     if (!resposta) return { acao: "nada", mensagens: [], status: "sem_resposta", detalhe: { ia: d } };
     const bloqueio = motivoBloqueio(resposta, aluno);
@@ -389,6 +395,7 @@ async function responder(chave: string, mensagemId: number | null, esperaSegundo
     const telefone = String(ultima.telefone_whatsapp);
     const plano = direta === "pix" ? await planoPix(telefone)
         : direta === "nao_vou_pagar" ? await planoNaoVouPagar(telefone)
+        : direta === "ja_pagou" ? { acao: "ja_pagou" as const, mensagens: [TEXTO_JA_PAGOU], status: "ja_pagou" }
         : direta === "atendente" ? { acao: "atendente" as const, mensagens: [], motivo: "tocou em \"Falar com atendente\"", status: "pediu_atendente" }
         : await planoClaude(telefone, h.texto);
 
@@ -420,6 +427,7 @@ async function simular(corpo: any) {
     const naoVouPagarDoTeste = corpo.nao_vou_pagar_real === true ? undefined : (corpo.nao_vou_pagar ?? { encontrado: true, ok: true, mes: "dezembro/2026" });
     const plano: Plano = direta === "pix" ? await planoPix(telefone, pixDoTeste)
         : direta === "nao_vou_pagar" ? await planoNaoVouPagar(telefone, naoVouPagarDoTeste)
+        : direta === "ja_pagou" ? { acao: "ja_pagou" as const, mensagens: [TEXTO_JA_PAGOU], status: "ja_pagou" }
         : direta === "atendente" ? { acao: "atendente", mensagens: [], motivo: "tocou em \"Falar com atendente\"", status: "pediu_atendente" }
         : await planoClaude(telefone, conversa, corpo.aluno, pixDoTeste);
     const mensagens = plano.acao === "atendente" && !plano.mensagens.length ? [TEXTO_ATENDENTE] : plano.mensagens;
