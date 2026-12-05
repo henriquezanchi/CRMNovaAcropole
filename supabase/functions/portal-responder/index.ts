@@ -87,7 +87,12 @@ const TEXTO_NAO_VOU_PAGAR = "Pronto, cancelado! Quando quiser pagar, é só pedi
 // Desde a conferência na ficha (mesmo dia), este texto é só a reserva para quando /api/crm/ficha falha.
 // 05/12/2026 (dono, 12h25): "se alguém disser que está pago, ao invés de chamar o atendente, diga 'que bom, então desconsidere a mensagem'".
 // Vale para texto, botão e comprovante (imagem/arquivo): sem conferir ficha, sem print, sem atendente. CONFERIR_FICHA_JA_PAGOU=1 religa a ficha.
-const TEXTO_JA_PAGOU = "Que bom, então desconsidere a mensagem! 🙏";
+// "Já paguei" (dono, 05/12/2026, noite): a mesma mensagem que ele manda à mão, em duas partes.
+const TEXTO_JA_PAGOU = "Ah, entendi! Isso acontece porque, quando o pagamento é feito direto para a escola, leva um tempo até o voluntário reconhecer e incluir no sistema. Muitas vezes é até mesmo necessário que você envie o comprovante para a escola. Mas não se preocupe: se foi pago, já já será incluído no sistema! 🙏";
+const TEXTO_JA_PAGOU_2 = "No próximo mês, recomendo fazer o pagamento direto no Portal, que já reconhece e registra o pagamento imediatamente, de forma automatizada, e permite que você consulte sua situação em tempo real!
+
+Além disso, o Portal conta com diversas outras funcionalidades que valem a pena conhecer. Não deixe de acessar e conferir: https://aluno.acropolebrasil.com.br/portal";
+const MENSAGENS_JA_PAGOU = [TEXTO_JA_PAGOU, TEXTO_JA_PAGOU_2];
 const TEXTO_NAO_ENCONTRADO = "Olá! Não encontrei seu cadastro no Portal do Aluno por este número de WhatsApp. Vou chamar alguém da equipe para te ajudar por aqui, tudo bem? Um atendente vai te responder em breve. 🙏";
 
 function json(body: unknown, status = 200) {
@@ -218,13 +223,13 @@ async function guardarFichaPng(chave: string, base64: string): Promise<string | 
  * TEXTO_JA_PAGOU e aviso ao administrador. Nunca desliga o robô (só aluno não encontrado vai para atendente).
  */
 async function planoJaPagou(telefone: string, fichaSimulada?: any): Promise<Plano> {
-    if (Deno.env.get("CONFERIR_FICHA_JA_PAGOU") !== "1") return { acao: "ja_pagou", mensagens: [TEXTO_JA_PAGOU], status: "ja_pagou_confirmado", detalhe: { semFicha: true, simulada: !!fichaSimulada } };
+    if (Deno.env.get("CONFERIR_FICHA_JA_PAGOU") !== "1") return { acao: "ja_pagou", mensagens: MENSAGENS_JA_PAGOU, status: "ja_pagou_confirmado", detalhe: { semFicha: true, simulada: !!fichaSimulada } };
     const f = fichaSimulada ?? await chamarPortal("/api/crm/ficha", { telefone }, 100_000);
     const chave = chaveTelefone(telefone) || "sem-chave";
     if (f?.encontrado === false) return { acao: "atendente", mensagens: [TEXTO_NAO_ENCONTRADO], motivo: "aluno não encontrado no Portal pelo telefone", status: "nao_encontrado" };
     if (!f || f.erro || typeof f.mesAtualPago !== "boolean") {
         const erro = String(f?.erro || "resposta sem mesAtualPago").slice(0, 200);
-        return { acao: "ja_pagou", mensagens: [TEXTO_JA_PAGOU], status: "ja_pagou_sem_ficha", motivo: "ficha indisponível: " + erro, detalhe: { erro },
+        return { acao: "ja_pagou", mensagens: MENSAGENS_JA_PAGOU, status: "ja_pagou_sem_ficha", motivo: "ficha indisponível: " + erro, detalhe: { erro },
             avisoAdmin: `ℹ️ Portal do Aluno: "já paguei" de ${telefone} respondido sem conferir a ficha (${erro}). Robô segue ligado.` };
     }
     const emAberto: string[] = Array.isArray(f.mesesEmAberto) ? f.mesesEmAberto.map((m: unknown) => String(m)) : [];
@@ -572,7 +577,7 @@ async function responder(chave: string, mensagemId: number | null, esperaSegundo
         const jaPediu = msgs.some((m: any) => m.direcao === "saida" && String(m.corpo_texto || "") === TEXTO_MIDIA
             && Date.now() - new Date(m.criado_em).getTime() < 24 * 3600_000);
         const planoMidia: Plano = Deno.env.get("CONFERIR_FICHA_JA_PAGOU") !== "1"
-            ? { acao: "ja_pagou", mensagens: [TEXTO_JA_PAGOU], status: "ja_pagou_confirmado", detalhe: { comprovante: ultima.tipo } }
+            ? { acao: "ja_pagou", mensagens: MENSAGENS_JA_PAGOU, status: "ja_pagou_confirmado", detalhe: { comprovante: ultima.tipo } }
             : jaPediu
             ? { acao: "atendente", mensagens: [], motivo: "mandou imagem/arquivo de novo, sem descrever por escrito", status: "midia_atendente" }
             : { acao: "responder", mensagens: [TEXTO_MIDIA], status: "midia_pediu_texto" };
