@@ -98,6 +98,19 @@ function reais(v: number): string {
 
 const semAcento = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
 
+/** Mensagem automática de saudação do WhatsApp Business da própria pessoa (não é ela falando). */
+export function ehRespostaAutomatica(texto: string): boolean {
+    const t = semAcento(texto);
+    if (t.length < 40) return false;
+    const sinais = [
+        /voce iniciou uma conversa com/, /mensagem automatica/, /resposta automatica/, /atendimento automatico/,
+        /(serao|sera) respondid[ao]s? (assim que possivel|em breve|o mais (breve|rapido))/, /em horario comercial/, /nosso horario de atendimento/,
+        /deixe? (a )?sua mensagem/, /no momento nao (posso|podemos) (atender|responder)/, /obrigad[oa] por entrar em contato/,
+        /agend(e|ar) (o )?seu horario/, /fora do (nosso )?horario de (atendimento|expediente)/,
+    ];
+    return sinais.filter((r) => r.test(t)).length >= 2 || /voce iniciou uma conversa com|mensagem automatica|resposta automatica/.test(t);
+}
+
 /** Botões do modelo (e textos equivalentes curtos). */
 function intencaoDireta(texto: string, tipo: string): "pix" | "atendente" | "nao_vou_pagar" | "ja_pagou" | null {
     const t = semAcento(texto);
@@ -443,6 +456,14 @@ async function responder(chave: string, mensagemId: number | null, esperaSegundo
     if (mensagemId && ultima.id !== mensagemId) return { chave, pulado: "chegou mensagem mais nova" };
     if (new Date(ultima.criado_em).getTime() < new Date(atend.criado_em).getTime() - 60_000) return { chave, pulado: "mensagem anterior à seção Portal" };
     if (Date.now() - new Date(ultima.criado_em).getTime() > 23 * 3600_000) return { chave, pulado: "janela de 24 h quase fechada" };
+
+    // Resposta automática do WhatsApp comercial da pessoa (05/12/2026, caso Rejeanne/GY2: "Você iniciou uma conversa
+    // com a Dra..."): não é a pessoa falando; o robô fica quieto e a conversa segue como se nada tivesse chegado.
+    if (ehRespostaAutomatica(String(ultima.corpo_texto || ""))) {
+        // Marca a mensagem como tratada (sem resposta) para o cron não voltar a ela a cada minuto.
+        await supabaseAdmin.from("portal_respostas_bot").upsert({ mensagem_id: ultima.id, chave, status: "resposta_automatica", respondido_em: new Date().toISOString() }, { onConflict: "mensagem_id" });
+        return { chave, pulado: "resposta automática do WhatsApp da pessoa" };
+    }
 
     const direta = intencaoDireta(String(ultima.corpo_texto || ""), ultima.tipo);
     // Texto digitado: espera um pouco para juntar mensagens em sequência. Botão responde na hora.
