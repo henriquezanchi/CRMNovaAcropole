@@ -282,6 +282,19 @@ async function planoNaoVouPagar(telefone: string, simulado?: any): Promise<Plano
     return { acao: "nao_vou_pagar", mensagens: [TEXTO_NAO_VOU_PAGAR], status: p?.ok ? "nao_vou_pagar" : "nao_vou_pagar_sem_pix", detalhe: { mes: p?.mes ?? null, carrinho: p?.carrinho === true } };
 }
 
+/**
+ * Escolas em que a contribuição pelo Portal ainda não está liberada (dono, 05/12/2026, BSB: "pode responder sobre o
+ * portal a quem perguntar, mas não deve falar sobre a contribuição. Se perguntado, ainda não está disponível").
+ * Botão "Receber código Pix", "já paguei" e "não vou pagar" viram esta resposta, sem gerar Pix nem conferir ficha.
+ * Lista pela variável PORTAL_ESCOLAS_SEM_CONTRIBUICAO (siglas separadas por vírgula); padrão BSB.
+ */
+const ESCOLAS_SEM_CONTRIBUICAO = new Set((Deno.env.get("PORTAL_ESCOLAS_SEM_CONTRIBUICAO") ?? "BSB").split(",").map((s) => s.trim().toUpperCase()).filter(Boolean));
+function escolaSemContribuicao(filial: unknown): boolean {
+    // "BSB / ASN" = telefone compartilhado por mais de uma matrícula: basta uma ser da escola.
+    return String(filial ?? "").toUpperCase().split("/").some((s) => ESCOLAS_SEM_CONTRIBUICAO.has(s.trim()));
+}
+const TEXTO_CONTRIBUICAO_INDISPONIVEL = "O pagamento da contribuição pelo Portal ainda não está disponível na sua escola. Por enquanto, pode desconsiderar o aviso. 😊\nSe tiver alguma dúvida sobre o Portal do Aluno, é só me dizer.";
+
 function promptFixo(): string {
     return `Você é o atendimento automático do Portal do Aluno da Nova Acrópole no WhatsApp. Quem escreve é aluno (membro) de uma das escolas.
 
@@ -326,7 +339,7 @@ SAÍDA: só um JSON, sem texto fora dele:
 {"acao": "nenhuma" | "pix" | "atendente" | "ja_pagou", "resposta": "texto para o aluno (vazio se acao for pix ou atendente)", "motivo": "curto, para a equipe"}`;
 }
 
-function promptDinamico(aluno: any, conversa: string): string {
+function promptDinamico(aluno: any, conversa: string, semContribuicao = false): string {
     const pend = (aluno?.pendencias || []).map((p: any) => `  - ${p.descricao}: ${reais(Number(p.valor))}`).join("\n");
     return `DADOS DO ALUNO (fonte: Portal do Aluno, agora)
 - Primeiro nome: ${aluno?.nome || "(não informado)"}
@@ -339,7 +352,9 @@ function promptDinamico(aluno: any, conversa: string): string {
 - E-mail do cadastro na escola (parcial): ${aluno?.emailDoCadastro || "(não informado)"}
 - Link do Portal: ${aluno?.linkPortal || PORTAL_BASE + "/portal"}
 - Link de pagamento: ${aluno?.linkPagar || PORTAL_BASE + "/pagar"}
-
+${semContribuicao ? `
+REGRA DESTA ESCOLA (obrigatória): nesta escola a contribuição pelo Portal AINDA NÃO ESTÁ DISPONÍVEL. Responda sobre o Portal do Aluno normalmente, mas NÃO fale de contribuição, meses em aberto, valores, Pix ou pagamento. Se a pessoa perguntar sobre isso (inclusive sobre o aviso que recebeu), diga apenas que o pagamento da contribuição pelo Portal ainda não está disponível na escola dela e que ela pode desconsiderar o aviso por enquanto. Nunca use a ação "pix" nem "ja_pagou" aqui.
+` : ""}
 CONVERSA (mais antiga primeiro; "Lead" é o aluno, "Escola" somos nós)
 ${conversa}
 
@@ -376,7 +391,8 @@ async function planoClaude(telefone: string, conversa: string, alunoSimulado?: a
     if (aluno?.erro) return { acao: "atendente", mensagens: [], motivo: "Portal indisponível: " + aluno.erro, status: "portal_erro", detalhe: aluno };
     if (aluno?.encontrado === false) return { acao: "atendente", mensagens: [TEXTO_NAO_ENCONTRADO], motivo: "aluno não encontrado no Portal pelo telefone", status: "nao_encontrado" };
     const fixo = promptFixo();
-    const dinamico = promptDinamico(aluno, conversa);
+    const semContribuicao = escolaSemContribuicao(aluno?.filialSigla) || escolaSemContribuicao((await contatoDoPortal(chaveTelefone(telefone)))?.filial);
+    const dinamico = promptDinamico(aluno, conversa, semContribuicao);
     let r = await chamarClaude({ apiKey: ANTHROPIC_API_KEY, modelo: MODELO, blocoCacheavel: fixo, blocoDinamico: dinamico, maxTokens: 400, functionName: "portal-responder" });
     if (r.erro || !r.texto) r = await chamarClaude({ apiKey: ANTHROPIC_API_KEY, modelo: MODELO_RESERVA, blocoCacheavel: fixo, blocoDinamico: dinamico, maxTokens: 400, functionName: "portal-responder" });
     if (r.erro || !r.texto) return { acao: "atendente", mensagens: [], motivo: "IA indisponível: " + String(r.erro || "vazia").slice(0, 120), status: "ia_erro" };
@@ -540,7 +556,10 @@ async function responder(chave: string, mensagemId: number | null, esperaSegundo
     }
 
     const telefone = String(ultima.telefone_whatsapp);
-    const plano = direta === "pix" ? await planoPix(telefone)
+    const contatoAtual = await contatoDoPortal(chave);
+    const plano = contatoAtual && escolaSemContribuicao(contatoAtual.filial) && direta && direta !== "atendente"
+            ? { acao: "responder" as const, mensagens: [TEXTO_CONTRIBUICAO_INDISPONIVEL], status: "contribuicao_indisponivel" }
+        : direta === "pix" ? await planoPix(telefone)
         : direta === "nao_vou_pagar" ? await planoNaoVouPagar(telefone)
         : direta === "ja_pagou" ? await planoJaPagou(telefone)
         : direta === "atendente" ? { acao: "atendente" as const, mensagens: [], motivo: "tocou em \"Falar com atendente\"", status: "pediu_atendente" }
@@ -576,7 +595,9 @@ async function simular(corpo: any) {
     // "Já paguei" no teste não entra no Portal/Mercúrio (só com ficha_real=true); usa `ficha` ou uma ficha fictícia paga.
     const fichaDoTeste = corpo.ficha_real === true ? undefined
         : (corpo.ficha ?? { encontrado: true, nome: "Teste", filial: "Teste", mesAtual: "12/2026", mesAtualPago: true, mesesEmAberto: [], imagemPng: null, fonte: "portal" });
-    const plano: Plano = direta === "pix" ? await planoPix(telefone, pixDoTeste)
+    const plano: Plano = contato && escolaSemContribuicao(contato.filial) && direta && direta !== "atendente"
+            ? { acao: "responder", mensagens: [TEXTO_CONTRIBUICAO_INDISPONIVEL], status: "contribuicao_indisponivel" }
+        : direta === "pix" ? await planoPix(telefone, pixDoTeste)
         : direta === "nao_vou_pagar" ? await planoNaoVouPagar(telefone, naoVouPagarDoTeste)
         : direta === "ja_pagou" ? await planoJaPagou(telefone, fichaDoTeste)
         : direta === "atendente" ? { acao: "atendente", mensagens: [], motivo: "tocou em \"Falar com atendente\"", status: "pediu_atendente" }
