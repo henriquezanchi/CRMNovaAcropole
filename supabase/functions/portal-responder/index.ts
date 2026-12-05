@@ -325,7 +325,8 @@ REGRAS QUE NUNCA PODEM SER QUEBRADAS
 QUANDO USAR CADA AÇÃO (campo "acao")
 - "pix": a pessoa quer pagar agora, pede o Pix, o código, o "copia e cola" ou o QR code. Deixe "resposta" vazia: o sistema manda o Pix certo, gerado pelo Portal.
 - "ja_pagou": diz que já pagou (na escola, por outro meio ou pelo Portal), inclusive quando diz que pagou MAS continua aparecendo em aberto ou recebeu o aviso mesmo assim, ou diz que mandou/vai mandar o comprovante. Deixe "resposta" vazia: o sistema responde "que bom, então desconsidere a mensagem". Use SEMPRE que a pessoa disser que pagou, mesmo repetindo; nunca chame atendente por isso.
-- "atendente": pede para falar com uma pessoa; reclama ou está chateada; diz que pagou duas vezes ou que o valor cobrado está errado; pede desconto, isenção, negociação, mudança de valor ou de data; trancamento, saída ou desistência; diz que o cadastro está errado (nome, escola, e-mail, telefone de outra pessoa); continua sem conseguir entrar depois da orientação acima; dúvida sobre aulas, eventos, matrícula ou outro assunto fora do Portal. Deixe "resposta" vazia: o sistema avisa que um atendente vai responder.
+- "afastado": diz que está afastada, trancou, saiu, desistiu, não frequenta mais ou não é mais membro (sem reclamar). Deixe "resposta" vazia: o sistema responde "Ah, compreendo! Tudo bem, vamos informar à secretaria de economia. Esperamos tê-la de volta conosco em breve." Nunca chame atendente só por isso.
+- "atendente": pede para falar com uma pessoa; reclama ou está chateada; diz que pagou duas vezes ou que o valor cobrado está errado; pede desconto, isenção, negociação, mudança de valor ou de data; diz que o cadastro está errado (nome, escola, e-mail, telefone de outra pessoa); continua sem conseguir entrar depois da orientação acima; dúvida sobre aulas, eventos, matrícula ou outro assunto fora do Portal. Deixe "resposta" vazia: o sistema avisa que um atendente vai responder.
 - "nenhuma": você mesmo responde, dentro das regras. Cabe aqui, sem chamar atendente:
   • situação da contribuição, meses em atraso, pendências e próximo mês para pagar (só com os valores de DADOS DO ALUNO);
   • como pagar (pelo Portal, no link de pagamento, ou com o código Pix por aqui) e que a confirmação aparece no Portal;
@@ -409,6 +410,8 @@ async function planoClaude(telefone: string, conversa: string, alunoSimulado?: a
     const acao = String(d.acao || "").toLowerCase();
     if (acao === "pix") return { ...(await planoPix(telefone, pixSimulado)), detalhe: { ia: d } };
     if (acao === "atendente") return { acao: "atendente", mensagens: [], motivo: String(d.motivo || "a IA pediu atendente").slice(0, 300), status: "ia_atendente", detalhe: { ia: d } };
+    // Afastado/trancou/saiu (dono, 05/12/2026, caso Hannah/BSB): resposta fixa, sem atendente; vai sozinho para a gaveta.
+    if (acao === "afastado") return { acao: "responder", mensagens: [TEXTO_AFASTADO], status: "ia_afastado", detalhe: { ia: d } };
     if (acao === "ja_pagou") { const p = await planoJaPagou(telefone, fichaSimulada); return { ...p, status: "ia_" + p.status, detalhe: { ia: d, ...(p.detalhe as any ?? {}) } }; }
     const resposta = String(d.resposta || "").replace(/\*\*/g, "").replace(/\s—\s/g, ", ").trim();
     if (!resposta) return { acao: "nada", mensagens: [], status: "sem_resposta", detalhe: { ia: d } };
@@ -457,7 +460,8 @@ async function executar(chave: string, telefone: string, plano: Plano): Promise<
  * Portal"). Se a pessoa escrever de novo, o gatilho do banco abre outro chamado e a conversa sai da gaveta sozinha.
  * Respostas livres da IA ("respondida") e tudo que passa para atendente continuam na lista normal.
  */
-const STATUS_CONCLUI_SOZINHO = new Set(["pix_enviado", "pix_em_dia", "nao_vou_pagar", "nao_vou_pagar_sem_pix", "ja_pagou_confirmado", "ja_pagou_em_aberto_print", "ja_pagou_em_aberto"]);
+const TEXTO_AFASTADO = "Ah, compreendo! Tudo bem, vamos informar à secretaria de economia. Esperamos tê-la de volta conosco em breve. 🙏";
+const STATUS_CONCLUI_SOZINHO = new Set(["afastado", "pix_enviado", "pix_em_dia", "nao_vou_pagar", "nao_vou_pagar_sem_pix", "ja_pagou_confirmado", "ja_pagou_em_aberto_print", "ja_pagou_em_aberto"]);
 async function concluirSozinho(chave: string, status: string): Promise<void> {
     try {
         const { error } = await supabaseAdmin.rpc("portal_chamado_concluir", { p_chave: chave, p_autor: "Robô do Portal", p_nota: "Resolvido pelo robô: " + status });

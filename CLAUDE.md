@@ -12109,3 +12109,5 @@ cron apagado às 11h15. Reprogramado à noite (dono): GYN (aviso) e JAM (convite
 PARAR: `select cron.unschedule('portal-campanha-dez')` e cancelar o disparo em andamento. Lembrete do dia 10 NÃO
 programado (o índice único chave+mês impede o mesmo aviso duas vezes). Teste de 04/12: grupo 1 preparado com 178 pessoas
 e apagado (disparo 5).
+
+- **"Afastado/trancou/saiu"** (05/12/2026, dono, caso Hannah/BSB): a IA devolve `acao: "afastado"` e o robô responde "Ah, compreendo! Tudo bem, vamos informar à secretaria de economia. Esperamos tê-la de volta conosco em breve." (status `ia_afastado`, vai sozinho para a gaveta). Não chama atendente só por isso.
