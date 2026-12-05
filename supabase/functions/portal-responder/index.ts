@@ -841,6 +841,22 @@ function textoModeloContribuicaoRecebida(nome: string, mesPago: string, valorPag
     return `Olá, ${nome}! Recebemos sua contribuição de ${mesPago} (${valorPago}). Obrigado! Ainda falta ${mesFalta} (${valorFalta}). Se quiser, já pode pagar pelo Portal.`;
 }
 
+/** Aviso ao dono fora da janela de 24h (dono, 05/12/2026, noite: "sim" para submeter à Meta). Modelo de utilidade com o
+ * texto do aviso como parâmetro; a Meta exige texto fixo em volta da variável. */
+const MODELO_AVISO_DONO = "portal_aviso_dono";
+const DEFINICAO_MODELO_AVISO_DONO = {
+    name: MODELO_AVISO_DONO,
+    language: "pt_BR",
+    category: "UTILITY",
+    components: [
+        {
+            type: "BODY",
+            text: "Aviso do Portal do Aluno: {{1}}\n\nResponda esta mensagem para abrir a conversa com a equipe.",
+            example: { body_text: [["Fila do Mercúrio: 2 itens esperando conferência. Ver a fila em aluno.acropolebrasil.com.br/admin/fila-mercurio"]] },
+        },
+    ],
+};
+
 // Modelos criados uma única vez na rodada do cron: definição, o que dizer ao administrador e o apelido de criar_modelo.
 const MODELOS_AUTOMATICOS = [
     { definicao: DEFINICAO_MODELO_PIX, rotulo: "aviso de Pix em aberto", apelido: "pix", prefixo: "" },
@@ -1105,8 +1121,8 @@ Deno.serve(async (req) => {
             const lido = await lerComprovante(String(corpo.url), corpo.pdf === true);
             return json({ ok: true, ligado: LER_COMPROVANTE, lido, conferencia: lido ? conferirComprovante(lido, corpo.aluno ?? { contribuicaoMensal: 180, mesesEmAtraso: ["julho/2026", "novembro/2026"] }) : null });
         }
-        if (corpo.acao === "criar_modelo") return json(await criarModelo(corpo.modelo === "pix" ? DEFINICAO_MODELO_PIX : corpo.modelo === "pix_carrinho" ? DEFINICAO_MODELO_PIX_CARRINHO : corpo.modelo === "convite" ? DEFINICAO_MODELO_CONVITE : corpo.modelo === "contribuicao_recebida" ? DEFINICAO_MODELO_CONTRIBUICAO_RECEBIDA : DEFINICAO_MODELO));
-        if (corpo.acao === "status_modelo") return json(await statusModelo(corpo.modelo === "pix" ? MODELO_PIX_EM_ABERTO : corpo.modelo === "pix_carrinho" ? MODELO_PIX_CARRINHO_EM_ABERTO : corpo.modelo === "convite" ? MODELO_CONVITE_PORTAL : corpo.modelo === "contribuicao_recebida" ? MODELO_CONTRIBUICAO_RECEBIDA : MODELO_PORTAL));
+        if (corpo.acao === "criar_modelo") return json(await criarModelo(corpo.modelo === "pix" ? DEFINICAO_MODELO_PIX : corpo.modelo === "pix_carrinho" ? DEFINICAO_MODELO_PIX_CARRINHO : corpo.modelo === "convite" ? DEFINICAO_MODELO_CONVITE : corpo.modelo === "contribuicao_recebida" ? DEFINICAO_MODELO_CONTRIBUICAO_RECEBIDA : corpo.modelo === "aviso_dono" ? DEFINICAO_MODELO_AVISO_DONO : DEFINICAO_MODELO));
+        if (corpo.acao === "status_modelo") return json(await statusModelo(corpo.modelo === "pix" ? MODELO_PIX_EM_ABERTO : corpo.modelo === "pix_carrinho" ? MODELO_PIX_CARRINHO_EM_ABERTO : corpo.modelo === "convite" ? MODELO_CONVITE_PORTAL : corpo.modelo === "contribuicao_recebida" ? MODELO_CONTRIBUICAO_RECEBIDA : corpo.modelo === "aviso_dono" ? MODELO_AVISO_DONO : MODELO_PORTAL));
         // Contribuição recebida (04/12/2026): o Portal pede o WhatsApp "recebemos X, ainda falta Y" logo após confirmar o pagamento.
         if (corpo.acao === "contribuicao_recebida") return json(await enviarContribuicaoRecebida(corpo));
         // Cron próprio do aviso de Pix (migracao_portal_aviso_pix.sql, a cada 5 min das 9h às 20h): o cron de sempre só
