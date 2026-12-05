@@ -958,6 +958,8 @@ async function rodadaAvisoPix(prazo: number) {
         if (semContato.has(it.chave)) { pulados++; continue; }
         const cad = await cadastroDoTelefone(it.chave);
         if (cad.naoContatar) { pulados++; continue; }
+        // Escola sem contribuição pelo Portal (BSB, 05/12/2026): nenhum aviso de Pix em aberto.
+        if (escolaSemContribuicao((await contatoDoPortal(it.chave))?.filial)) { pulados++; continue; }
         // Passou do prazo da rodada: as que sobram já foram reservadas no Portal e ficam sem aviso (registradas abaixo).
         if (Date.now() > prazo) { falhas.push(`${it.chargeId}: sem tempo na rodada`); continue; }
         const numero = await numeroDoAviso(it, pools);
