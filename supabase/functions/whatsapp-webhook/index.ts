@@ -585,6 +585,9 @@ Deno.serve(async (req) => {
                 // Só TEXTO do admin é comando (tratarComandoAdmin ignora o resto). Toque em botão de modelo (ex.: o aviso
                 // de pagamento do Portal, 30/11/2026) segue o caminho normal, para o dono conseguir testar os botões.
                 if (msg.type === "text" && numeroBateComAdmin(msg.from, WHATSAPP_NUMERO_ADMIN)) {
+                    // 05/12/2026 (dono: "mande mensagens pra mim pelos telefones do Portal"): a mensagem do dono também fica
+                    // gravada, senão o whatsapp-send recusa o aviso por "janela fechada" mesmo com a janela da Meta aberta.
+                    await gravarMensagemDaEscola(msg, "entrada", String(msg.from), escola, phoneNumberId, "eco_app", false).catch((e) => console.warn("[admin] gravar", e));
                     await tratarComandoAdmin(msg);
                     continue;
                 }

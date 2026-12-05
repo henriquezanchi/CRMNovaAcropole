@@ -24,7 +24,7 @@ import { ehRespostaAutomatica } from "../_shared/resposta-automatica.ts";
 import { chamarUlisses } from "../_shared/ulisses.ts";
 
 const ANTHROPIC_API_KEY = Deno.env.get("ANTHROPIC_API_KEY");
-const MODELO = Deno.env.get("CAMPANHA_MODELO_IA") ?? "claude-sonnet-4-5";
+const MODELO = Deno.env.get("CAMPANHA_MODELO_IA") ?? "claude-sonnet-5-5"; // Sonnet 4.5 aposentado em 30/11/2026
 const MODELO_RESERVA = "claude-haiku-4-5-20251001";
 const NOME_ATENDENTE = "Assistente da campanha (IA)";
 const FUSO = "America/Sao_Paulo";
