@@ -53,7 +53,7 @@ export async function chamarClaude(opts: {
             headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "anthropic-beta": "prompt-caching-2024-07-31", "content-type": "application/json" },
             body: JSON.stringify({
                 model: modelo,
-                max_tokens: maxTokens,
+                max_tokens: Math.max(maxTokens, 2000), // folga para o bloco de raciocínio do modelo
                 messages: [{
                     role: "user",
                     // blocoDinamico vazio (ex: prompt de 1 bloco só, sem
@@ -72,7 +72,8 @@ export async function chamarClaude(opts: {
         if (!resp.ok) return { texto: null, erro: "resp_nao_ok: " + respText, statusHttp: resp.status };
 
         const data = JSON.parse(respText);
-        const texto = String(data.content?.[0]?.text ?? "");
+        // Modelos atuais podem devolver um bloco "thinking" antes do texto (05/12/2026): pega o bloco de texto, não o primeiro.
+        const texto = String((data.content || []).find((c: any) => c.type === "text")?.text ?? "");
         const usage = data.usage ? {
             input_tokens: data.usage.input_tokens ?? 0,
             output_tokens: data.usage.output_tokens ?? 0,

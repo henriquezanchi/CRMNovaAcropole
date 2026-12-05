@@ -70,8 +70,8 @@ import { GRAPH_VERSION, PHONE_ID_PADRAO, TOKEN_PADRAO } from "../_shared/whatsap
 import { enviarModeloPor, escolherNumero, numerosDeEnvio, ultimaConversa, type NumeroEnvio } from "../_shared/numeros-disparo.ts";
 
 const ANTHROPIC_API_KEY = Deno.env.get("ANTHROPIC_API_KEY");
-const MODELO = Deno.env.get("PORTAL_MODELO_IA") ?? Deno.env.get("CAMPANHA_MODELO_IA") ?? "claude-sonnet-4-5";
-const MODELO_RESERVA = "claude-haiku-4-5-20251001";
+const MODELO = Deno.env.get("PORTAL_MODELO_IA") ?? Deno.env.get("CAMPANHA_MODELO_IA") ?? "claude-sonnet-5-5"; // Sonnet 4.5 aposentado em 30/11/2026 (caía no reserva)
+const MODELO_RESERVA = "claude-haiku-5-5";
 const NUMERO_ADMIN = Deno.env.get("WHATSAPP_NUMERO_ADMIN") ?? "";
 const PORTAL_BASE = (Deno.env.get("PORTAL_URL") || "https://portal-na-one.vercel.app").replace(/\/+$/, "");
 const ESPERA_TEXTO_SEGUNDOS = 15;
@@ -182,6 +182,63 @@ async function avisarAdmin(texto: string): Promise<void> {
 /* DECISÕES */
 
 // `imagem`: sai ANTES das mensagens de texto (print da ficha). `avisoAdmin`: uma linha ao administrador sem desligar o robô.
+/** Leitura do comprovante (dono, 05/12/2026, noite: "quero apenas que o robô confira, e ganhe tempo pra mim"). Chave
+ * PORTAL_LER_COMPROVANTE=true liga. O modelo só EXTRAI os dados da imagem/PDF e compara com os meses sem pagamento
+ * localizado; NUNCA lança no Mercúrio: o lançamento continua humano (regra 4 do Portal). */
+const LER_COMPROVANTE = Deno.env.get("PORTAL_LER_COMPROVANTE") === "true";
+type Comprovante = { legivel: boolean; tipo?: string; data?: string; valor?: number; pagador?: string; favorecido?: string; banco?: string; observacao?: string };
+async function lerComprovante(url: string, ehPdf: boolean, nomeArquivo?: string): Promise<Comprovante | null> {
+    if (!ANTHROPIC_API_KEY) return null;
+    try {
+        const arq = await fetch(url, { signal: AbortSignal.timeout(20000) });
+        if (!arq.ok) return { legivel: false, observacao: `download ${arq.status}` };
+        const tipoMime = ehPdf ? "application/pdf" : (arq.headers.get("content-type") || "image/jpeg").split(";")[0];
+        if (!ehPdf && !/^image\/(jpeg|png|webp|gif)$/.test(tipoMime)) return { legivel: false, observacao: `arquivo ${tipoMime} não é imagem nem PDF` };
+        const bytes = new Uint8Array(await arq.arrayBuffer());
+        if (bytes.length > 8_000_000) return { legivel: false, observacao: "arquivo grande demais" };
+        let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        const base64 = btoa(bin);
+        const bloco = ehPdf
+            ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: base64 } }
+            : { type: "image", source: { type: "base64", media_type: tipoMime, data: base64 } };
+        const resp = await fetch("https://api.anthropic.com/v1/messages", {
+            method: "POST", signal: AbortSignal.timeout(60000),
+            headers: { "x-api-key": ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+            body: JSON.stringify({ model: MODELO, max_tokens: 2000, messages: [{ role: "user", content: [bloco, { type: "text", text:
+                `Isto foi enviado por WhatsApp a uma escola de filosofia como comprovante de pagamento de contribuição mensal${nomeArquivo ? ` (arquivo "${nomeArquivo}")` : ""}. Extraia os dados e responda SÓ com JSON, sem comentário:
+{"legivel": true|false, "tipo": "pix|transferencia|boleto|cartao|outro", "data": "AAAA-MM-DD", "valor": número em reais, "pagador": "nome", "favorecido": "nome ou razão social", "banco": "banco do pagador", "observacao": "o que mais importa, curto"}
+Se não for um comprovante ou não der para ler, "legivel": false com a observação. Nunca invente valor ou data: deixe o campo fora se não estiver visível.` }] }] }),
+        });
+        const txt = await resp.text();
+        if (!resp.ok) { console.warn("[comprovante] API", resp.status, txt.slice(0, 200)); return { legivel: false, observacao: `API ${resp.status}: ${txt.slice(0, 160)}` }; }
+        const data = JSON.parse(txt);
+        if (data.usage) supabaseAdmin.from("ia_uso_tokens").insert({ function_name: "portal-responder/comprovante", modelo: MODELO, input_tokens: data.usage.input_tokens ?? 0, output_tokens: data.usage.output_tokens ?? 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }).then(() => {}, () => {});
+        const textoLido = String((data.content || []).find((c: any) => c.type === "text")?.text ?? "");
+        const m = textoLido.match(/\{[\s\S]*\}/);
+        return m ? JSON.parse(m[0]) as Comprovante : { legivel: false, observacao: textoLido.slice(0, 200) || `resposta vazia (${data.stop_reason})` };
+    } catch (e) { console.warn("[comprovante]", String(e)); return { legivel: false, observacao: `erro: ${String(e).slice(0, 160)}` }; }
+}
+const dataBR = (iso?: string) => iso && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : (iso || "sem data");
+/** Confere o comprovante lido com a ficha: valor igual à contribuição mensal (ou múltiplo) e data recente. Só texto para o atendente. */
+function conferirComprovante(c: Comprovante, aluno: any): { nota: string; bate: boolean } {
+    const mensal = Number(aluno?.contribuicaoMensal) || 0;
+    const meses: string[] = aluno?.mesesEmAtraso || [];
+    const partes: string[] = [];
+    let bate = false;
+    if (!c.legivel) return { nota: `comprovante ilegível${c.observacao ? ` (${c.observacao})` : ""}`, bate: false };
+    partes.push(`${c.tipo || "pagamento"} de ${c.valor != null ? reais(Number(c.valor)) : "valor não visível"} em ${dataBR(c.data)}`);
+    if (c.pagador) partes.push(`pagador ${c.pagador}`);
+    if (c.favorecido) partes.push(`favorecido ${c.favorecido}`);
+    if (c.valor != null && mensal) {
+        const n = Number(c.valor) / mensal;
+        if (Math.abs(n - Math.round(n)) < 0.01 && n >= 1) { bate = true; partes.push(n === 1 ? `= 1 mês de ${reais(mensal)}` : `= ${Math.round(n)} meses de ${reais(mensal)}`); }
+        else partes.push(`≠ contribuição mensal de ${reais(mensal)}`);
+    }
+    if (meses.length) partes.push(`meses sem pagamento localizado: ${meses.join(", ")}`);
+    if (c.observacao) partes.push(c.observacao);
+    return { nota: partes.join(" · "), bate };
+}
+
 type Plano = { acao: "pix" | "atendente" | "responder" | "nada" | "nao_vou_pagar" | "ja_pagou"; mensagens: string[]; motivo?: string; status: string; detalhe?: unknown; imagem?: { url: string; caption: string }; avisoAdmin?: string };
 
 /* "JÁ PAGUEI" COM CONFERÊNCIA NA FICHA (05/12/2026) */
@@ -505,7 +562,7 @@ async function concluirSozinho(chave: string, status: string): Promise<void> {
 
 async function ultimaMensagem(chave: string) {
     const { data } = await supabaseAdmin.from("mensagens_whatsapp")
-        .select("id, direcao, tipo, corpo_texto, telefone_whatsapp, criado_em, atendente_nome")
+        .select("id, direcao, tipo, corpo_texto, telefone_whatsapp, criado_em, atendente_nome, payload_bruto")
         .eq("chave_telefone", chave).neq("wa_status", "falhou").order("criado_em", { ascending: false }).limit(1).maybeSingle();
     return data;
 }
@@ -589,9 +646,18 @@ async function responder(chave: string, mensagemId: number | null, esperaSegundo
         // Quem está em dia recebe a explicação do prazo do voluntário.
         const alunoMidia: any = Deno.env.get("CONFERIR_FICHA_JA_PAGOU") !== "1" ? await chamarPortal("/api/crm/aluno", { telefone: telefoneMidia }).catch(() => null) : null;
         const temAberto = !!(alunoMidia?.encontrado && (alunoMidia.mesesEmAtraso || []).length);
+        // Leitura do comprovante (chave PORTAL_LER_COMPROVANTE): extrai e confere; o lançamento continua humano.
+        const pb: any = (ultima as any).payload_bruto || {};
+        const urlMidia: string | null = pb.imagem_url || pb.documento_url || null;
+        const lido = LER_COMPROVANTE && temAberto && urlMidia && (ultima.tipo === "imagem" || ultima.tipo === "documento")
+            ? await lerComprovante(urlMidia, ultima.tipo === "documento", pb.nome_arquivo) : null;
+        const conf = lido ? conferirComprovante(lido, alunoMidia) : null;
+        const textoConf = lido?.legivel && lido.valor != null
+            ? `Recebi o comprovante, muito obrigado! Vi aqui: ${lido.tipo === "pix" ? "Pix" : "pagamento"} de ${reais(Number(lido.valor))} em ${dataBR(lido.data)}. Vou passar para a equipe conferir e atualizar o sistema; assim que lançar, te aviso por aqui. 🙏`
+            : TEXTO_COMPROVANTE_RECEBIDO;
         const planoMidia: Plano = Deno.env.get("CONFERIR_FICHA_JA_PAGOU") !== "1"
             ? temAberto
-                ? { acao: "atendente", mensagens: [TEXTO_COMPROVANTE_RECEBIDO], motivo: `comprovante recebido; meses sem pagamento localizado: ${(alunoMidia.mesesEmAtraso || []).join(", ")}`, status: "comprovante_para_conferir", detalhe: { comprovante: ultima.tipo } }
+                ? { acao: "atendente", mensagens: [textoConf], motivo: conf ? `comprovante lido: ${conf.nota}${conf.bate ? " ✔ valor bate" : ""}` : `comprovante recebido; meses sem pagamento localizado: ${(alunoMidia.mesesEmAtraso || []).join(", ")}`, status: conf ? (conf.bate ? "comprovante_conferido" : "comprovante_para_conferir") : "comprovante_para_conferir", detalhe: { comprovante: ultima.tipo, lido } }
                 : { acao: "ja_pagou", mensagens: MENSAGENS_JA_PAGOU, status: "ja_pagou_confirmado", detalhe: { comprovante: ultima.tipo } }
             : jaPediu
             ? { acao: "atendente", mensagens: [], motivo: "mandou imagem/arquivo de novo, sem descrever por escrito", status: "midia_atendente" }
@@ -1032,6 +1098,11 @@ Deno.serve(async (req) => {
     try { corpo = await req.json(); } catch { /* */ }
     try {
         if (corpo.acao === "simular") return json({ ok: true, ...(await simular(corpo)) });
+        // Teste da leitura do comprovante: {acao:"ler_comprovante", url, pdf?, aluno?} só lê e confere, não envia nada.
+        if (corpo.acao === "ler_comprovante") {
+            const lido = await lerComprovante(String(corpo.url), corpo.pdf === true);
+            return json({ ok: true, ligado: LER_COMPROVANTE, lido, conferencia: lido ? conferirComprovante(lido, corpo.aluno ?? { contribuicaoMensal: 180, mesesEmAtraso: ["julho/2026", "novembro/2026"] }) : null });
+        }
         if (corpo.acao === "criar_modelo") return json(await criarModelo(corpo.modelo === "pix" ? DEFINICAO_MODELO_PIX : corpo.modelo === "pix_carrinho" ? DEFINICAO_MODELO_PIX_CARRINHO : corpo.modelo === "convite" ? DEFINICAO_MODELO_CONVITE : corpo.modelo === "contribuicao_recebida" ? DEFINICAO_MODELO_CONTRIBUICAO_RECEBIDA : DEFINICAO_MODELO));
         if (corpo.acao === "status_modelo") return json(await statusModelo(corpo.modelo === "pix" ? MODELO_PIX_EM_ABERTO : corpo.modelo === "pix_carrinho" ? MODELO_PIX_CARRINHO_EM_ABERTO : corpo.modelo === "convite" ? MODELO_CONVITE_PORTAL : corpo.modelo === "contribuicao_recebida" ? MODELO_CONTRIBUICAO_RECEBIDA : MODELO_PORTAL));
         // Contribuição recebida (04/12/2026): o Portal pede o WhatsApp "recebemos X, ainda falta Y" logo após confirmar o pagamento.
