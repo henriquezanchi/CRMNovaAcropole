@@ -304,10 +304,13 @@ const CAMPANHA_DEZ: GrupoCampanha[] = [
     { n: 2, filiais: ["RVD", "APS", "ASN"], modelo: "aviso", data: "2026-12-06" },
     { n: 3, filiais: ["ACL"], modelo: "aviso", data: "2026-12-07" },
     { n: 4, filiais: ["BSB"], modelo: "aviso", data: "2026-12-08", parcialDesde: "2026-12-07" },
-    { n: 5, filiais: ["GYN"], modelo: "aviso", data: "2026-12-09", parcialDesde: "2026-12-08" },
-    { n: 6, filiais: ["JAM"], modelo: "convite", data: "2026-12-10", parcialDesde: "2026-12-09" },
+    // 05/12/2026 (dono): grupos 1 a 4 saíram todos em 05/12 pela antecipação; GYN e JAM ficam para 09/12, SEM antecipação.
+    { n: 5, filiais: ["GYN"], modelo: "aviso", data: "2026-12-09" },
+    { n: 6, filiais: ["JAM"], modelo: "convite", data: "2026-12-09" },
 ];
 const INICIO_CAMPANHA = "2026-12-05";
+// Antecipação DESLIGADA (dono, 05/12/2026: a regra puxou os quatro primeiros grupos para o mesmo dia). Grupo só começa na data.
+const ANTECIPAR = false;
 const FIM_CAMPANHA = "2026-12-10";
 const VAGA_MINIMA_PARCIAL = 30;
 const marcaGrupo = (n: number) => `campanha-dez:${n}`;
@@ -336,6 +339,7 @@ async function planejar(corpo: any) {
         const nomeModelo = nomeDoModelo(g.modelo);
         const est: any = await estado({ modelo: g.modelo });
         const vagas = Number(est.saude?.vagas || 0);
+        if (!naData && !ANTECIPAR) return { ok: true, esperando: g.n, vagas, motivo: `sem antecipação: começa em ${g.data}` };
         if (!naData) {
             if (vagas <= 0) return { ok: true, esperando: g.n, vagas };
             if (podeParcial && vagas < VAGA_MINIMA_PARCIAL) return { ok: true, esperando: g.n, vagas };

@@ -12103,7 +12103,9 @@ reengajamento da escola desligado (`ia_reengajamento_janela_habilitado=false`).
 05 a 10/12). Grupos em `CAMPANHA_DEZ` (1: BGA PER GAR CAT GY2 STO ELD ALT em 05; 2: RVD APS ASN em 06; 3: ACL em 07;
 4: BSB em 08, parcial desde 07; 5: GYN em 09, parcial desde 08; 6: JAM convite em 10, parcial desde 09). Um grupo só
 começa quando o anterior terminou; antes da data só se couber inteiro nas vagas (antecipação automática quando os números
-novos tiverem o modelo aprovado). Disparos marcados `criado_por = campanha-dez:<n>`; o admin recebe aviso a cada grupo.
+novos tiverem o modelo aprovado). **05/12/2026**: a antecipação puxou os grupos 1 a 4 para 05/12 (721 avisos, 8h-11h);
+cron apagado às 11h15. Reprogramado à noite (dono): GYN (aviso) e JAM (convite) em **09/12**, `ANTECIPAR = false`
+(grupo só começa na data), cron `portal-campanha-dez` recriado com `*/10 11-21 9-10 12 *` (o que não couber em 09 sai em 10). Disparos marcados `criado_por = campanha-dez:<n>`; o admin recebe aviso a cada grupo.
 PARAR: `select cron.unschedule('portal-campanha-dez')` e cancelar o disparo em andamento. Lembrete do dia 10 NÃO
 programado (o índice único chave+mês impede o mesmo aviso duas vezes). Teste de 04/12: grupo 1 preparado com 178 pessoas
 e apagado (disparo 5).
