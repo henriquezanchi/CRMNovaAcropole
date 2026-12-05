@@ -87,12 +87,9 @@ const TEXTO_NAO_VOU_PAGAR = "Pronto, cancelado! Quando quiser pagar, é só pedi
 // Desde a conferência na ficha (mesmo dia), este texto é só a reserva para quando /api/crm/ficha falha.
 // 05/12/2026 (dono, 12h25): "se alguém disser que está pago, ao invés de chamar o atendente, diga 'que bom, então desconsidere a mensagem'".
 // Vale para texto, botão e comprovante (imagem/arquivo): sem conferir ficha, sem print, sem atendente. CONFERIR_FICHA_JA_PAGOU=1 religa a ficha.
-// "Já paguei" (dono, 05/12/2026, noite): a mesma mensagem que ele manda à mão, em duas partes.
-const TEXTO_JA_PAGOU = "Ah, entendi! Isso acontece porque, quando o pagamento é feito direto para a escola, leva um tempo até o voluntário reconhecer e incluir no sistema. Muitas vezes é até mesmo necessário que você envie o comprovante para a escola. Mas não se preocupe: se foi pago, já já será incluído no sistema! 🙏";
-const TEXTO_JA_PAGOU_2 = "No próximo mês, recomendo fazer o pagamento direto no Portal, que já reconhece e registra o pagamento imediatamente, de forma automatizada, e permite que você consulte sua situação em tempo real!
-
-Além disso, o Portal conta com diversas outras funcionalidades que valem a pena conhecer. Não deixe de acessar e conferir: https://aluno.acropolebrasil.com.br/portal";
-const MENSAGENS_JA_PAGOU = [TEXTO_JA_PAGOU, TEXTO_JA_PAGOU_2];
+// "Já paguei" (dono, 05/12/2026, noite): a mesma mensagem que ele manda à mão, numa mensagem só (custo).
+const TEXTO_JA_PAGOU = "Ah, entendi! Isso acontece porque, quando o pagamento é feito direto para a escola, leva um tempo até o voluntário reconhecer e incluir no sistema. Muitas vezes é até mesmo necessário que você envie o comprovante para a escola. Mas não se preocupe: se foi pago, já já será incluído no sistema! 🙏\n\nNo próximo mês, recomendo fazer o pagamento direto no Portal, que já reconhece e registra o pagamento imediatamente, de forma automatizada, e permite que você consulte sua situação em tempo real! Além disso, o Portal conta com diversas outras funcionalidades que valem a pena conhecer. Não deixe de acessar e conferir: https://aluno.acropolebrasil.com.br/portal";
+const MENSAGENS_JA_PAGOU = [TEXTO_JA_PAGOU];
 const TEXTO_NAO_ENCONTRADO = "Olá! Não encontrei seu cadastro no Portal do Aluno por este número de WhatsApp. Vou chamar alguém da equipe para te ajudar por aqui, tudo bem? Um atendente vai te responder em breve. 🙏";
 
 function json(body: unknown, status = 200) {
