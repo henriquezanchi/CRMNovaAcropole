@@ -61,6 +61,7 @@
 import { supabaseAdmin } from "../_shared/supabaseAdmin.ts";
 import { chamarClaude } from "../_shared/anthropic.ts";
 import { montarHistoricoWpp } from "../_shared/historico-wpp.ts";
+// Detecção compartilhada (campanha) + a saudação "Você iniciou uma conversa com..." tratada em ehSaudacaoAutomaticaPortal.
 import { ehRespostaAutomatica } from "../_shared/resposta-automatica.ts";
 import { chamarPortal, chaveTelefone, contatoDoPortal, MODELO_CONTRIBUICAO_RECEBIDA, MODELO_CONVITE_PORTAL, MODELO_PIX_CARRINHO_EM_ABERTO, MODELO_PIX_EM_ABERTO, MODELO_PORTAL, NOME_ROBO_PORTAL } from "../_shared/portal.ts";
 import { NOME_TABELA_LEADS, NOME_TABELA_MENSAGENS } from "../_shared/supabaseAdmin.ts";
@@ -99,7 +100,7 @@ function reais(v: number): string {
 const semAcento = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
 
 /** Mensagem automática de saudação do WhatsApp Business da própria pessoa (não é ela falando). */
-export function ehRespostaAutomatica(texto: string): boolean {
+export function ehSaudacaoAutomaticaPortal(texto: string): boolean {
     const t = semAcento(texto);
     if (t.length < 40) return false;
     const sinais = [
@@ -426,7 +427,25 @@ async function executar(chave: string, telefone: string, plano: Plano): Promise<
         enviadas++;
     }
     if (plano.acao === "atendente") await passarParaAtendente(chave, telefone, plano.motivo || "pediu atendente");
+    else if (STATUS_CONCLUI_SOZINHO.has(plano.status.replace(/^ia_/, ""))) await concluirSozinho(chave, plano.status);
     return { status: plano.status, enviadas };
+}
+
+/**
+ * 05/12/2026 (dono): conversa que o robô resolveu inteira (aviso → "Receber código Pix" → Pix enviado; "Não vou pagar
+ * este"; "já paguei" conferido na ficha; "está em dia") é automática e não precisa de atenção: vai direto para a
+ * "Gaveta (concluídos)" como se a equipe tivesse clicado em Concluir (rpc portal_chamado_concluir, autor "Robô do
+ * Portal"). Se a pessoa escrever de novo, o gatilho do banco abre outro chamado e a conversa sai da gaveta sozinha.
+ * Respostas livres da IA ("respondida") e tudo que passa para atendente continuam na lista normal.
+ */
+const STATUS_CONCLUI_SOZINHO = new Set(["pix_enviado", "pix_em_dia", "nao_vou_pagar", "nao_vou_pagar_sem_pix", "ja_pagou_confirmado", "ja_pagou_em_aberto_print", "ja_pagou_em_aberto"]);
+async function concluirSozinho(chave: string, status: string): Promise<void> {
+    try {
+        const { error } = await supabaseAdmin.rpc("portal_chamado_concluir", { p_chave: chave, p_autor: "Robô do Portal", p_nota: "Resolvido pelo robô: " + status });
+        if (error) console.warn("portal-responder: não concluiu sozinho", chave, error.message);
+    } catch (e) {
+        console.warn("portal-responder: não concluiu sozinho", chave, String(e));
+    }
 }
 
 /* CONVERSA */
@@ -459,7 +478,7 @@ async function responder(chave: string, mensagemId: number | null, esperaSegundo
 
     // Resposta automática do WhatsApp comercial da pessoa (05/12/2026, caso Rejeanne/GY2: "Você iniciou uma conversa
     // com a Dra..."): não é a pessoa falando; o robô fica quieto e a conversa segue como se nada tivesse chegado.
-    if (ehRespostaAutomatica(String(ultima.corpo_texto || ""))) {
+    if (ehSaudacaoAutomaticaPortal(String(ultima.corpo_texto || ""))) {
         // Marca a mensagem como tratada (sem resposta) para o cron não voltar a ela a cada minuto.
         await supabaseAdmin.from("portal_respostas_bot").upsert({ mensagem_id: ultima.id, chave, status: "resposta_automatica", respondido_em: new Date().toISOString() }, { onConflict: "mensagem_id" });
         return { chave, pulado: "resposta automática do WhatsApp da pessoa" };

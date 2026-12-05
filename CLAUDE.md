@@ -11742,6 +11742,7 @@ não misturar com os casos das outras campanhas".
   como "Robô do Portal". Ações de teste: `{acao:"simular", admin:true|telefone, texto|botao, aluno?, pix?,
   pix_real?, enviar_admin?}` (sem `pix_real` nunca gera Pix de verdade), `criar_modelo`, `status_modelo`.
   Chamar por SQL: `select executar_portal_responder('{"acao":"status_modelo"}')` e ler `net._http_response`.
+- **Conclusão automática na gaveta** (05/12/2026, dono): conversa que o robô resolveu inteira (status `pix_enviado`, `pix_em_dia`, `nao_vou_pagar*`, `ja_pagou_confirmado`, `ja_pagou_em_aberto*`, com ou sem prefixo `ia_`) é concluída pelo próprio `portal-responder` (rpc `portal_chamado_concluir`, autor "Robô do Portal", nota "Resolvido pelo robô: <status>") e vai para a "Gaveta (concluídos)". Mensagem nova da pessoa reabre pelo gatilho. Na lista da seção Portal, botão "Selecionar" (`js/whatsapp-portal.js`) marca várias conversas e "Concluir N" fecha todas.
 - **"Já paguei" com conferência na ficha** (05/12/2026, pedido do dono: muitos contatos de quem achava que tinha pago e
   não tinha; antes era resposta fixa `TEXTO_JA_PAGOU`): intenção direta `ja_pagou` (texto curto até 120 caracteres com
   "paguei/pago/quitei", inclusive "paguei mas ainda aparece em aberto"; com "não"/"errado"/"cobrança" vai à IA) e ação

@@ -24,7 +24,10 @@ let wppPortalFiliais = null; // código do Mercúrio (portal_contatos.filial) ->
 // migracao_portal_chamados.sql). Botão "Concluir" fecha o chamado e guarda a conversa na "Gaveta (concluídos)";
 // se a pessoa escrever de novo, o banco abre outro chamado e a conversa sai da gaveta sozinha.
 // Índices no topo pela rpc portal_chamados_indices. Sem a migração aplicada, nada disso aparece (lista como antes).
+// 05/12/2026 (dono): "Selecionar" na lista permite marcar várias conversas e concluir todas de uma vez.
 let wppPortalVista = 'abertos'; // 'abertos' | 'gaveta'
+let wppPortalSelecionando = false;
+const wppPortalSelecao = new Set(); // chaves marcadas
 let wppPortalPeriodo = 'mes'; // 'hoje' | '7d' | 'mes'
 let wppPortalChamadosOk = false; // tabela/view existe no banco
 const wppPortalChamados = new Map(); // chave -> linha de vw_portal_chamado_estado
@@ -171,6 +174,52 @@ async function concluirChamadoPortal(chave, botao) {
     agendarAtualizacaoListaWpp();
 }
 
+function alternarSelecaoPortalWpp(ligar) {
+    wppPortalSelecionando = ligar === undefined ? !wppPortalSelecionando : !!ligar;
+    if (!wppPortalSelecionando) wppPortalSelecao.clear();
+    agendarAtualizacaoListaWpp();
+}
+
+function marcarConversaPortal(chave, marcada) {
+    if (marcada) wppPortalSelecao.add(chave); else wppPortalSelecao.delete(chave);
+    const barra = document.getElementById('wppPortalBarraSelecao');
+    if (barra) barra.outerHTML = htmlBarraSelecaoPortal();
+}
+
+function marcarTodasPortal(marcar) {
+    document.querySelectorAll('#wppContactList input[data-chave-portal]').forEach(i => { i.checked = marcar; marcarConversaPortal(i.dataset.chavePortal, marcar); });
+}
+
+function htmlBarraSelecaoPortal() {
+    if (!wppPortalSelecionando) return '<span id="wppPortalBarraSelecao" hidden></span>';
+    const n = wppPortalSelecao.size;
+    return `<div id="wppPortalBarraSelecao" class="wpp-portal-barra-selecao">
+        <span>${n} selecionada(s)</span>
+        <button type="button" class="btn-toggle" onclick="marcarTodasPortal(true)">Todas</button>
+        <button type="button" class="btn-toggle" onclick="marcarTodasPortal(false)">Nenhuma</button>
+        <button type="button" class="btn-toggle wpp-portal-concluir" ${n ? '' : 'disabled'} onclick="concluirSelecionadasPortal(this)"><i class="fa-solid fa-check"></i> Concluir ${n ? n : ''}</button>
+        <button type="button" class="btn-toggle" onclick="alternarSelecaoPortalWpp(false)">Cancelar</button>
+    </div>`;
+}
+
+async function concluirSelecionadasPortal(botao) {
+    const chaves = [...wppPortalSelecao];
+    if (!chaves.length) return;
+    if (botao) botao.disabled = true;
+    let ok = 0; const erros = [];
+    for (const chave of chaves) {
+        const { error } = await window.supabaseClient.rpc('portal_chamado_concluir', { p_chave: chave, p_autor: autorPortalWpp(), p_nota: null });
+        if (error) { erros.push(error.message); continue; }
+        ok++;
+        wppPortalChamados.set(chave, { ...(wppPortalChamados.get(chave) || { chave }), aberto_id: null, na_gaveta: true, ultimo_concluido_em: new Date().toISOString(), ultimo_concluido_por: autorPortalWpp() });
+    }
+    avisar(`${ok} conversa(s) concluída(s) e guardada(s) na gaveta.` + (erros.length ? ` ${erros.length} falharam: ${erros[0]}` : ''));
+    wppPortalSelecao.clear();
+    wppPortalSelecionando = false;
+    if (wppPortalAtivaChave) renderizarCabecalhoPortal(wppPortalAtivaChave);
+    agendarAtualizacaoListaWpp();
+}
+
 async function reabrirChamadoPortal(chave, botao) {
     if (botao) botao.disabled = true;
     const { error } = await window.supabaseClient.rpc('portal_chamado_reabrir', { p_chave: chave, p_autor: autorPortalWpp() });
@@ -229,8 +278,12 @@ function htmlConversaPortal(c) {
         return !lida || new Date(c.ultima_mensagem_em) > new Date(lida);
     })();
     const preview = c.ultima_mensagem_em ? `${c.ultima_direcao === 'saida' ? 'Você: ' : ''}${(c.ultimo_texto || '').slice(0, 40)}` : 'Sem mensagens ainda';
+    const selecao = wppPortalSelecionando && !portalNaGaveta(c.chave)
+        ? `<input type="checkbox" class="wpp-portal-check" data-chave-portal="${escapeHTML(c.chave)}" ${wppPortalSelecao.has(c.chave) ? 'checked' : ''} aria-label="Selecionar conversa" onclick="event.stopPropagation()" onchange="marcarConversaPortal(this.dataset.chavePortal, this.checked)">`
+        : '';
     return `
         <div class="wpp-contact-item ${ativo} ${naoLida ? 'nao-lida' : ''}" onclick="abrirConversaPortal('${escapeHTML(c.chave)}')">
+            ${selecao}
             <div class="wpp-contact-avatar wpp-portal-avatar"><i class="fa-solid fa-graduation-cap"></i></div>
             <div class="wpp-contact-info" style="flex:1;">
                 <div class="wpp-contact-name">${escapeHTML(c.nome || c.chave)}</div>
@@ -308,11 +361,14 @@ async function renderizarConversasPortal(filtro, versao) {
     let html = `<div class="wpp-portal-topo">
         <span>${filtradas.length} conversa(s) · ${Number(totalAlunos || 0).toLocaleString('pt-BR')} alunos no Portal</span>
         <span style="display:flex; gap:4px;">
+            ${wppPortalChamadosOk && wppPortalVista === 'abertos' ? `<button type="button" class="btn-toggle ${wppPortalSelecionando ? 'ativo' : ''}" aria-pressed="${wppPortalSelecionando}" onclick="alternarSelecaoPortalWpp()" title="Marcar várias conversas e concluir todas de uma vez"><i class="fa-solid fa-list-check"></i> Selecionar</button>` : ''}
             <button type="button" class="btn-toggle" onclick="abrirDisparoPortal()" title="Disparo do aviso de pagamento (modelo do Portal) para os alunos das escolas"><i class="fa-solid fa-paper-plane"></i> Aviso de pagamento</button>
             <button type="button" class="btn-toggle" onclick="sincronizarAlunosPortalWpp(this)" title="Busca de novo a lista de alunos no Portal do Aluno (também roda sozinho todo dia às 6h)"><i class="fa-solid fa-rotate"></i> Atualizar alunos</button>
         </span>
     </div>`;
     html += htmlIndicesPortal(indices, nAbertas, nGaveta);
+    if (wppPortalVista !== 'abertos') { wppPortalSelecionando = false; wppPortalSelecao.clear(); }
+    html += htmlBarraSelecaoPortal();
     html += filtradas.map(htmlConversaPortal).join('');
     if (novos.length) {
         html += `<div style="padding:8px 14px; font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase;">Alunos do Portal sem conversa</div>`;
