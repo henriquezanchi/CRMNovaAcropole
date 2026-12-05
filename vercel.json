@@ -1,5 +1,5 @@
 {
-  "ignoreCommand": "git diff --quiet ${VERCEL_GIT_PREVIOUS_SHA:-HEAD^} HEAD -- . ':(exclude)*.md' ':(exclude)docs' ':(exclude)supabase' ':(exclude)scraper' ':(exclude)tools' ':(exclude)tests' ':(exclude)migracao_*.sql' ':(exclude)*.pdf' ':(exclude).github'",
+  "ignoreCommand": "BASE=HEAD^; git cat-file -e \"${VERCEL_GIT_PREVIOUS_SHA}^{commit}\" 2>/dev/null && BASE=$VERCEL_GIT_PREVIOUS_SHA; git diff --quiet $BASE HEAD -- . ':(exclude)*.md' ':(exclude)docs' ':(exclude)supabase' ':(exclude)scraper' ':(exclude)tools' ':(exclude)tests' ':(exclude)migracao_*.sql' ':(exclude)*.pdf' ':(exclude).github'",
   "redirects": [
     {
       "source": "/:caminho*",
