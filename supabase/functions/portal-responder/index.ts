@@ -85,7 +85,9 @@ const TEXTO_MIDIA = "Sou o atendente virtual do Portal e não consigo ver imagen
 const TEXTO_NAO_VOU_PAGAR = "Pronto, cancelado! Quando quiser pagar, é só pedir um novo Pix por aqui ou pelo Portal.";
 // "Já paguei" (dono, 05/12/2026, caso Sara/ELD na campanha): não chama atendente; responde e mantém o robô ligado.
 // Desde a conferência na ficha (mesmo dia), este texto é só a reserva para quando /api/crm/ficha falha.
-const TEXTO_JA_PAGOU ="Ótimo, então pode desconsiderar o aviso! 🙏\nSe o pagamento foi feito diretamente na sua escola, pode levar alguns dias para aparecer no Portal. Até lá, desconsidere os lembretes.";
+// 05/12/2026 (dono, 12h25): "se alguém disser que está pago, ao invés de chamar o atendente, diga 'que bom, então desconsidere a mensagem'".
+// Vale para texto, botão e comprovante (imagem/arquivo): sem conferir ficha, sem print, sem atendente. CONFERIR_FICHA_JA_PAGOU=1 religa a ficha.
+const TEXTO_JA_PAGOU = "Que bom, então desconsidere a mensagem! 🙏";
 const TEXTO_NAO_ENCONTRADO = "Olá! Não encontrei seu cadastro no Portal do Aluno por este número de WhatsApp. Vou chamar alguém da equipe para te ajudar por aqui, tudo bem? Um atendente vai te responder em breve. 🙏";
 
 function json(body: unknown, status = 200) {
@@ -216,6 +218,7 @@ async function guardarFichaPng(chave: string, base64: string): Promise<string | 
  * TEXTO_JA_PAGOU e aviso ao administrador. Nunca desliga o robô (só aluno não encontrado vai para atendente).
  */
 async function planoJaPagou(telefone: string, fichaSimulada?: any): Promise<Plano> {
+    if (Deno.env.get("CONFERIR_FICHA_JA_PAGOU") !== "1") return { acao: "ja_pagou", mensagens: [TEXTO_JA_PAGOU], status: "ja_pagou_confirmado", detalhe: { semFicha: true, simulada: !!fichaSimulada } };
     const f = fichaSimulada ?? await chamarPortal("/api/crm/ficha", { telefone }, 100_000);
     const chave = chaveTelefone(telefone) || "sem-chave";
     if (f?.encontrado === false) return { acao: "atendente", mensagens: [TEXTO_NAO_ENCONTRADO], motivo: "aluno não encontrado no Portal pelo telefone", status: "nao_encontrado" };
@@ -321,7 +324,7 @@ REGRAS QUE NUNCA PODEM SER QUEBRADAS
 
 QUANDO USAR CADA AÇÃO (campo "acao")
 - "pix": a pessoa quer pagar agora, pede o Pix, o código, o "copia e cola" ou o QR code. Deixe "resposta" vazia: o sistema manda o Pix certo, gerado pelo Portal.
-- "ja_pagou": diz que já pagou (na escola, por outro meio ou pelo Portal), inclusive quando diz que pagou MAS continua aparecendo em aberto ou recebeu o aviso mesmo assim, ou diz que mandou/vai mandar o comprovante. Deixe "resposta" vazia: o sistema confere a ficha na escola e responde (se consta pago, confirma; se não, manda a ficha e explica). Só NÃO use se a conversa mostra que a ficha já foi conferida ("Conferi agora na ficha") e a pessoa insiste que está errado: aí é "atendente".
+- "ja_pagou": diz que já pagou (na escola, por outro meio ou pelo Portal), inclusive quando diz que pagou MAS continua aparecendo em aberto ou recebeu o aviso mesmo assim, ou diz que mandou/vai mandar o comprovante. Deixe "resposta" vazia: o sistema responde "que bom, então desconsidere a mensagem". Use SEMPRE que a pessoa disser que pagou, mesmo repetindo; nunca chame atendente por isso.
 - "atendente": pede para falar com uma pessoa; reclama ou está chateada; diz que pagou duas vezes ou que o valor cobrado está errado; pede desconto, isenção, negociação, mudança de valor ou de data; trancamento, saída ou desistência; diz que o cadastro está errado (nome, escola, e-mail, telefone de outra pessoa); continua sem conseguir entrar depois da orientação acima; dúvida sobre aulas, eventos, matrícula ou outro assunto fora do Portal. Deixe "resposta" vazia: o sistema avisa que um atendente vai responder.
 - "nenhuma": você mesmo responde, dentro das regras. Cabe aqui, sem chamar atendente:
   • situação da contribuição, meses em atraso, pendências e próximo mês para pagar (só com os valores de DADOS DO ALUNO);
@@ -547,7 +550,9 @@ async function responder(chave: string, mensagemId: number | null, esperaSegundo
         const telefoneMidia = String(ultima.telefone_whatsapp);
         const jaPediu = msgs.some((m: any) => m.direcao === "saida" && String(m.corpo_texto || "") === TEXTO_MIDIA
             && Date.now() - new Date(m.criado_em).getTime() < 24 * 3600_000);
-        const planoMidia: Plano = jaPediu
+        const planoMidia: Plano = Deno.env.get("CONFERIR_FICHA_JA_PAGOU") !== "1"
+            ? { acao: "ja_pagou", mensagens: [TEXTO_JA_PAGOU], status: "ja_pagou_confirmado", detalhe: { comprovante: ultima.tipo } }
+            : jaPediu
             ? { acao: "atendente", mensagens: [], motivo: "mandou imagem/arquivo de novo, sem descrever por escrito", status: "midia_atendente" }
             : { acao: "responder", mensagens: [TEXTO_MIDIA], status: "midia_pediu_texto" };
         const rm = await executar(chave, telefoneMidia, planoMidia);
