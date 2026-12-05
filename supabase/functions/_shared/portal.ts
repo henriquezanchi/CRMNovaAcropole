@@ -33,7 +33,8 @@ export async function contatoDoPortal(chave: string | null): Promise<{ chave: st
 }
 
 /** Chama uma rota /api/crm/* do Portal. Erro de rede ou HTTP vira { erro }. */
-export async function chamarPortal(caminho: string, corpo?: unknown): Promise<any> {
+// `timeoutMs` (padrão 45 s): /api/crm/ficha entra no Mercúrio por robô e pode levar ~90 s (05/12/2026).
+export async function chamarPortal(caminho: string, corpo?: unknown, timeoutMs = 45_000): Promise<any> {
     const base = (Deno.env.get("PORTAL_URL") || "https://portal-na-one.vercel.app").replace(/\/+$/, "");
     const token = Deno.env.get("PORTAL_CRM_TOKEN") || "";
     if (!token) return { erro: "PORTAL_CRM_TOKEN não configurado" };
@@ -42,7 +43,7 @@ export async function chamarPortal(caminho: string, corpo?: unknown): Promise<an
             method: corpo === undefined ? "GET" : "POST",
             headers: { "x-portal-crm-token": token, "Content-Type": "application/json" },
             body: corpo === undefined ? undefined : JSON.stringify(corpo),
-            signal: AbortSignal.timeout(45_000),
+            signal: AbortSignal.timeout(timeoutMs),
         });
         const texto = await r.text();
         let d: any = null;

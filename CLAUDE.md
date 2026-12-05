@@ -11742,6 +11742,25 @@ não misturar com os casos das outras campanhas".
   como "Robô do Portal". Ações de teste: `{acao:"simular", admin:true|telefone, texto|botao, aluno?, pix?,
   pix_real?, enviar_admin?}` (sem `pix_real` nunca gera Pix de verdade), `criar_modelo`, `status_modelo`.
   Chamar por SQL: `select executar_portal_responder('{"acao":"status_modelo"}')` e ler `net._http_response`.
+- **"Já paguei" com conferência na ficha** (05/12/2026, pedido do dono: muitos contatos de quem achava que tinha pago e
+  não tinha; antes era resposta fixa `TEXTO_JA_PAGOU`): intenção direta `ja_pagou` (texto curto até 120 caracteres com
+  "paguei/pago/quitei", inclusive "paguei mas ainda aparece em aberto"; com "não"/"errado"/"cobrança" vai à IA) e ação
+  `ja_pagou` da IA (cobre "pagou mas aparece em aberto" e "mandei o comprovante") chamam `planoJaPagou()` →
+  `POST /api/crm/ficha {telefone}` do Portal (`chamarPortal` com timeout de 100 s; o Portal lê a ficha da escola por robô,
+  `situacao` dos meses "paga"|"em_branco"|"atrasado"|"isento"; o robô do CRM só usa `mesAtualPago`, `mesesEmAberto`
+  "MM/AAAA" e `imagemPng`). `mesAtualPago` ou nenhum mês em aberto → "Conferi aqui na ficha da escola: dezembro/2026
+  consta pago. Pode desconsiderar o aviso!" (status `ja_pagou_confirmado`). Em aberto → o PNG (base64) sobe no bucket
+  público `whatsapp-midia` em `portal-fichas/<chave>/<timestamp>.png` e sai por `whatsapp-send` `tipo:"imagem"`
+  (`Plano.imagem`, enviado ANTES dos textos; se a Meta recusar, vai a legenda como texto) com a legenda "Conferi agora na
+  ficha da sua escola e {meses} ainda consta(m) em aberto (print acima). Se você pagou direto na escola, pode levar alguns
+  dias para constar; se pagou pelo Portal, me diga o dia que eu confiro. Se quiser, te mando o código Pix por aqui."
+  (`ja_pagou_em_aberto_print`); sem PNG, só o texto (`ja_pagou_em_aberto`). Rota com erro/timeout → `TEXTO_JA_PAGOU` +
+  uma linha ao administrador por `Plano.avisoAdmin` (`ja_pagou_sem_ficha`). Em todos os casos o robô CONTINUA ligado;
+  só "aluno não encontrado" vai para atendente. Simulação: `{acao:"simular", admin:true, texto:"já paguei", ficha:{...}}`
+  (sem `ficha` usa uma fictícia paga; `ficha_real:true` chama o Portal de verdade). Prompt da IA reescrito no mesmo dia
+  para responder sozinho: situação/meses/pendências, como pagar, como entrar, dúvidas sobre o aviso (lembrete automático,
+  sem multa nem bloqueio), "qual escola recebe", mensagem por engano; atendente só para reclamação, pagou duas vezes/valor
+  errado, desconto/negociação, trancamento, cadastro errado e assunto fora do Portal. Trava `motivoBloqueio` inalterada.
 - **Aviso de Pix em aberto** (02/12/2026, autorizado pelo dono; `portal-responder`): modelo `portal_pix_em_aberto`
   (UTILITY, pt_BR; "Olá, {{1}}! O Pix da sua contribuição de {{2}} ({{3}}) ainda está em aberto e vale até {{4}}. Se já
   pagou, pode desconsiderar."; botões Receber código Pix / Não vou pagar este / link Pagar pelo Portal). Criado UMA vez

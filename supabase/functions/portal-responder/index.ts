@@ -14,7 +14,7 @@
 // Disparo:
 //   - whatsapp-webhook, logo que a mensagem chega ({chave, mensagem_id}); espera ~15 s para juntar mensagens.
 //   - cron a cada minuto ({}): rede de segurança (portal_conversas_aguardando).
-//   - {acao:"simular", telefone? | admin:true, texto? | botao?, pix?, aluno?, enviar_admin?}: monta a resposta sem
+//   - {acao:"simular", telefone? | admin:true, texto? | botao?, pix?, aluno?, ficha?, enviar_admin?}: monta a resposta sem
 //     gravar nada; com enviar_admin=true manda o resultado SÓ para o WhatsApp do administrador (teste).
 //   - {acao:"criar_modelo"}: envia à Meta o modelo portal_contribuicao_disponivel (UTILITY, pt_BR, 3 botões).
 //   - {acao:"status_modelo", modelo?:"pix"|"pix_carrinho"|"convite"|"contribuicao_recebida"}: situação do modelo na Meta.
@@ -44,6 +44,15 @@
 //   portal_contribuicao_recebida ("Recebemos sua contribuição de {{2}} ({{3}}). Ainda falta {{4}} ({{5}}).", botão
 //   "Pagar pelo Portal") SÓ se ele estiver aprovado (modeloPixAprovado); senão responde {ok:false, pulado}. Respeita
 //   portal_nao_contatar e "Não Contatar". O modelo NÃO é criado sozinho: {acao:"criar_modelo", modelo:"contribuicao_recebida"}.
+// "Já paguei" com conferência na ficha (05/12/2026, pedido do dono: muita gente achava que tinha pago e não tinha):
+//   intenção direta `ja_pagou` (texto curto), ação `ja_pagou` da IA (inclusive "paguei mas aparece em aberto" e
+//   "mandei o comprovante") → POST /api/crm/ficha {telefone} no Portal (o Portal lê a ficha da escola por robô; até
+//   ~90 s, timeout 100 s). Mês atual pago (ou nenhum mês em aberto) → "consta pago, pode desconsiderar". Em aberto →
+//   o PNG da ficha vai ao Storage (bucket público whatsapp-midia, portal-fichas/<chave>/<timestamp>.png) e sai como
+//   imagem com legenda (whatsapp-send tipo "imagem"); sem PNG, só o texto com os meses em aberto. Rota com erro ou
+//   timeout → TEXTO_JA_PAGOU e uma linha ao administrador. Em todos os casos o robô CONTINUA ligado.
+//   Simulação: {acao:"simular", texto:"já paguei", ficha:{...}} usa a ficha simulada; sem `ficha` usa uma fictícia
+//   paga (só `ficha_real:true` chama o Portal de verdade).
 // Números de disparo (04/12/2026): o aviso de Pix sai pelo número da conversa com a pessoa ou pelo de mais folga entre a
 //   agência e os números de disparo liberados com o modelo aprovado (_shared/numeros-disparo.ts); sem vaga, pela agência.
 //   As respostas do robô seguem saindo pelo número em que a pessoa escreveu (whatsapp-send).
@@ -74,7 +83,8 @@ const TEXTO_MIDIA = "Sou o atendente virtual do Portal e não consigo ver imagen
 // sozinho na Cora, sem cancelar lá (R$ 0,30 por cancelamento).
 const TEXTO_NAO_VOU_PAGAR = "Pronto, cancelado! Quando quiser pagar, é só pedir um novo Pix por aqui ou pelo Portal.";
 // "Já paguei" (dono, 05/12/2026, caso Sara/ELD na campanha): não chama atendente; responde e mantém o robô ligado.
-const TEXTO_JA_PAGOU = "Ótimo, então pode desconsiderar o aviso! 🙏\nSe o pagamento foi feito diretamente na sua escola, pode levar alguns dias para aparecer no Portal. Até lá, desconsidere os lembretes.";
+// Desde a conferência na ficha (mesmo dia), este texto é só a reserva para quando /api/crm/ficha falha.
+const TEXTO_JA_PAGOU ="Ótimo, então pode desconsiderar o aviso! 🙏\nSe o pagamento foi feito diretamente na sua escola, pode levar alguns dias para aparecer no Portal. Até lá, desconsidere os lembretes.";
 const TEXTO_NAO_ENCONTRADO = "Olá! Não encontrei seu cadastro no Portal do Aluno por este número de WhatsApp. Vou chamar alguém da equipe para te ajudar por aqui, tudo bem? Um atendente vai te responder em breve. 🙏";
 
 function json(body: unknown, status = 200) {
@@ -91,8 +101,9 @@ const semAcento = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLo
 /** Botões do modelo (e textos equivalentes curtos). */
 function intencaoDireta(texto: string, tipo: string): "pix" | "atendente" | "nao_vou_pagar" | "ja_pagou" | null {
     const t = semAcento(texto);
-    // "Já paguei" curto e sem reclamação (05/12/2026): resposta fixa, sem atendente. Frases longas vão para a IA.
-    if (t.length <= 80 && /\b(ja|já)? ?(paguei|pago|pagou|quitei|quitado|realizad[oa]|efetuad[oa]|feito)\b/.test(t) && /pag|quit/.test(t) && !/n[aã]o|nao|mas|porem|errad|cobran|ainda|aparec|consta/.test(t)) return "ja_pagou";
+    // "Já paguei" curto e sem reclamação (05/12/2026): confere a ficha da escola e responde, sem atendente. Inclui
+    // "paguei mas ainda aparece em aberto" (a conferência resolve). Frases longas ou com "não"/"errado" vão para a IA.
+    if (t.length <= 120 && /\b(ja|já)? ?(paguei|pago|pagou|quitei|quitado|realizad[oa]|efetuad[oa]|feito)\b/.test(t) && /pag|quit/.test(t) && !/n[aã]o|nao|porem|errad|cobran|duas vezes|dobro/.test(t)) return "ja_pagou";
     // Botão do aviso de Pix em aberto (02/12/2026). Vem antes do "pix" por segurança, caso o texto do botão mude.
     if (/^nao vou pagar( este)?$/.test(t) || (tipo === "botao" && /nao vou pagar/.test(t))) return "nao_vou_pagar";
     if (/^(receber )?(o )?codigo (do )?pix$/.test(t) || (tipo === "botao" && /pix/.test(t))) return "pix";
@@ -110,6 +121,17 @@ async function enviarTexto(telefone: string, texto: string): Promise<Envio> {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}` },
         body: JSON.stringify({ telefoneWhatsapp: telefone, portal: true, tipo: "texto", texto, atendenteNome: NOME_ROBO_PORTAL, origemEnvio: "manual" }),
+    });
+    let d: any = null; try { d = await resp.json(); } catch { /* */ }
+    return { ok: resp.ok && d?.ok !== false, erro: d?.detalhe?.message || d?.erro };
+}
+
+/** Imagem por link (a Meta busca a URL pública) com legenda, pela mesma via (whatsapp-send, tipo "imagem"). */
+async function enviarImagem(telefone: string, imagemUrl: string, caption: string): Promise<Envio> {
+    const resp = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/whatsapp-send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}` },
+        body: JSON.stringify({ telefoneWhatsapp: telefone, portal: true, tipo: "imagem", imagemUrl, caption, atendenteNome: NOME_ROBO_PORTAL, origemEnvio: "manual" }),
     });
     let d: any = null; try { d = await resp.json(); } catch { /* */ }
     return { ok: resp.ok && d?.ok !== false, erro: d?.detalhe?.message || d?.erro };
@@ -140,7 +162,73 @@ async function avisarAdmin(texto: string): Promise<void> {
 
 /* DECISÕES */
 
-type Plano = { acao: "pix" | "atendente" | "responder" | "nada" | "nao_vou_pagar" | "ja_pagou"; mensagens: string[]; motivo?: string; status: string; detalhe?: unknown };
+// `imagem`: sai ANTES das mensagens de texto (print da ficha). `avisoAdmin`: uma linha ao administrador sem desligar o robô.
+type Plano = { acao: "pix" | "atendente" | "responder" | "nada" | "nao_vou_pagar" | "ja_pagou"; mensagens: string[]; motivo?: string; status: string; detalhe?: unknown; imagem?: { url: string; caption: string }; avisoAdmin?: string };
+
+/* "JÁ PAGUEI" COM CONFERÊNCIA NA FICHA (05/12/2026) */
+
+const NOMES_MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+/** "12/2026" → "dezembro/2026"; outro formato volta como veio. */
+function nomeMes(mmaaaa: unknown): string {
+    const m = /^(\d{1,2})\/(\d{4})$/.exec(String(mmaaaa ?? "").trim());
+    if (!m) return String(mmaaaa ?? "").trim();
+    const n = Number(m[1]);
+    return n >= 1 && n <= 12 ? `${NOMES_MESES[n - 1]}/${m[2]}` : String(mmaaaa);
+}
+function listaMeses(meses: string[]): string {
+    const n = meses.map(nomeMes);
+    return n.length <= 1 ? n.join("") : n.slice(0, -1).join(", ") + " e " + n[n.length - 1];
+}
+
+/** Sobe o PNG da ficha (base64) no bucket público whatsapp-midia, em portal-fichas/<chave>/<timestamp>.png. */
+async function guardarFichaPng(chave: string, base64: string): Promise<string | null> {
+    try {
+        const limpo = base64.replace(/^data:image\/png;base64,/, "").replace(/\s/g, "");
+        const bin = Uint8Array.from(atob(limpo), (c) => c.charCodeAt(0));
+        if (bin.length < 100) return null;
+        const caminho = `portal-fichas/${chave}/${Date.now()}.png`;
+        const { error } = await supabaseAdmin.storage.from("whatsapp-midia").upload(caminho, bin, { contentType: "image/png", upsert: true });
+        if (error) { console.error("ficha: erro ao subir PNG", error); return null; }
+        return supabaseAdmin.storage.from("whatsapp-midia").getPublicUrl(caminho).data.publicUrl;
+    } catch (e) {
+        console.error("ficha: PNG inválido", e);
+        return null;
+    }
+}
+
+/**
+ * "Já paguei": confere a ficha da escola pelo Portal (/api/crm/ficha, que entra no Mercúrio por robô; até ~90 s).
+ * Pago → confirma e manda desconsiderar. Em aberto → print da ficha com legenda (ou só texto, sem print). Falha →
+ * TEXTO_JA_PAGOU e aviso ao administrador. Nunca desliga o robô (só aluno não encontrado vai para atendente).
+ */
+async function planoJaPagou(telefone: string, fichaSimulada?: any): Promise<Plano> {
+    const f = fichaSimulada ?? await chamarPortal("/api/crm/ficha", { telefone }, 100_000);
+    const chave = chaveTelefone(telefone) || "sem-chave";
+    if (f?.encontrado === false) return { acao: "atendente", mensagens: [TEXTO_NAO_ENCONTRADO], motivo: "aluno não encontrado no Portal pelo telefone", status: "nao_encontrado" };
+    if (!f || f.erro || typeof f.mesAtualPago !== "boolean") {
+        const erro = String(f?.erro || "resposta sem mesAtualPago").slice(0, 200);
+        return { acao: "ja_pagou", mensagens: [TEXTO_JA_PAGOU], status: "ja_pagou_sem_ficha", motivo: "ficha indisponível: " + erro, detalhe: { erro },
+            avisoAdmin: `ℹ️ Portal do Aluno: "já paguei" de ${telefone} respondido sem conferir a ficha (${erro}). Robô segue ligado.` };
+    }
+    const emAberto: string[] = Array.isArray(f.mesesEmAberto) ? f.mesesEmAberto.map((m: unknown) => String(m)) : [];
+    const mesAtual = nomeMes(f.mesAtual);
+    if (f.mesAtualPago || emAberto.length === 0) {
+        const texto = f.mesAtualPago && mesAtual
+            ? `Conferi aqui na ficha da escola: ${mesAtual} consta pago. Pode desconsiderar o aviso! 🙏`
+            : "Conferi aqui na ficha da escola e não há nenhum mês em aberto. Pode desconsiderar o aviso! 🙏";
+        return { acao: "ja_pagou", mensagens: [texto], status: "ja_pagou_confirmado", detalhe: { fonte: f.fonte ?? null, mesAtual: f.mesAtual ?? null, capturadoEm: f.capturadoEm ?? null } };
+    }
+    const meses = listaMeses(emAberto);
+    const verbo = emAberto.length > 1 ? "ainda constam em aberto" : "ainda consta em aberto";
+    const url = typeof f.imagemPng === "string" && f.imagemPng ? await guardarFichaPng(chave, f.imagemPng) : null;
+    const fim = "Se você pagou direto na escola, pode levar alguns dias para constar; se pagou pelo Portal, me diga o dia que eu confiro. Se quiser, te mando o código Pix por aqui.";
+    if (url) {
+        return { acao: "ja_pagou", mensagens: [], imagem: { url, caption: `Conferi agora na ficha da sua escola e ${meses} ${verbo} (print acima). ${fim}` },
+            status: "ja_pagou_em_aberto_print", detalhe: { fonte: f.fonte ?? null, mesesEmAberto: emAberto, capturadoEm: f.capturadoEm ?? null, imagemUrl: url } };
+    }
+    return { acao: "ja_pagou", mensagens: [`Conferi agora na ficha da sua escola e ${meses} ${verbo}. ${fim}`],
+        status: "ja_pagou_em_aberto", detalhe: { fonte: f.fonte ?? null, mesesEmAberto: emAberto, capturadoEm: f.capturadoEm ?? null, semPrint: true } };
+}
 
 /** Pix pelo Portal: mês/valor, código sozinho e uma linha final. Sem Pix, explica e (no erro) chama atendente. */
 async function planoPix(telefone: string, pixSimulado?: any): Promise<Plano> {
@@ -183,7 +271,7 @@ async function planoNaoVouPagar(telefone: string, simulado?: any): Promise<Plano
 function promptFixo(): string {
     return `Você é o atendimento automático do Portal do Aluno da Nova Acrópole no WhatsApp. Quem escreve é aluno (membro) de uma das escolas.
 
-ASSUNTOS QUE VOCÊ RESOLVE: o Portal do Aluno, a contribuição mensal, pagamento por Pix, como acessar o Portal e pendências. Nada além disso.
+ASSUNTOS QUE VOCÊ RESOLVE SOZINHO: o Portal do Aluno, a contribuição mensal, meses em aberto e pendências, pagamento por Pix, como acessar o Portal, dúvidas simples sobre o aviso de Pix que a pessoa recebeu e "já paguei" (o sistema confere a ficha da escola). Prefira resolver você mesmo: o atendente humano é só para o que está listado em "atendente".
 
 COMO ESCREVER
 - Português simples e caloroso, como uma pessoa gentil da secretaria. Mensagem curta: no máximo 3 frases curtas.
@@ -192,7 +280,7 @@ COMO ESCREVER
 - Se perguntarem, diga que é o assistente automático do Portal. Nunca finja ser uma pessoa.
 
 REGRAS QUE NUNCA PODEM SER QUEBRADAS
-- Valores, meses e pendências: use SOMENTE o que está em DADOS DO ALUNO, exatamente como está. Nunca calcule soma nova, desconto, multa, data de vencimento ou prazo. Se a pessoa pergunta algo que os dados não respondem, passe para atendente.
+- Valores, meses e pendências: use SOMENTE o que está em DADOS DO ALUNO, exatamente como está. Nunca calcule soma nova, desconto, multa, data de vencimento ou prazo. Se a pessoa pergunta algo que os dados não respondem, não invente (veja "nenhuma" abaixo).
 - Nunca peça senha, CPF, dados de cartão ou código de confirmação. Nunca diga que confirmou pagamento.
 - Links: só os que aparecem em DADOS DO ALUNO (link do Portal e link de pagamento).
 - Acesso ao Portal (regras confirmadas, 01/12/2026): entra-se pelo link do Portal, no botão "Entrar com a conta Nova Acrópole". Não existe mais senha do Portal nem senha pelo CPF. A conta Nova Acrópole precisa usar o MESMO e-mail que está no cadastro da escola.
@@ -206,9 +294,18 @@ REGRAS QUE NUNCA PODEM SER QUEBRADAS
 
 QUANDO USAR CADA AÇÃO (campo "acao")
 - "pix": a pessoa quer pagar agora, pede o Pix, o código, o "copia e cola" ou o QR code. Deixe "resposta" vazia: o sistema manda o Pix certo, gerado pelo Portal.
-- "ja_pagou": diz que já pagou (na escola, por outro meio ou pelo Portal) e NÃO reclama. Deixe "resposta" vazia: o sistema responde que pode desconsiderar e que pagamento feito na escola leva alguns dias para aparecer.
-- "atendente": pede para falar com uma pessoa; reclama ou está chateada (ex.: pagou e insiste que está errado); pede desconto, isenção, negociação, mudança de valor ou de data; trancamento ou saída; continua sem conseguir entrar depois da orientação acima; dúvida sobre aulas, eventos ou outro assunto fora do Portal; você não tem certeza da resposta. Deixe "resposta" vazia: o sistema avisa que um atendente vai responder.
-- "nenhuma": você mesmo responde, dentro das regras (situação da contribuição, meses em aberto, pendências, como acessar o Portal, como pagar pelo Portal). Saudação ou agradecimento sozinho: responda curto e gentil, sem empurrar pagamento.
+- "ja_pagou": diz que já pagou (na escola, por outro meio ou pelo Portal), inclusive quando diz que pagou MAS continua aparecendo em aberto ou recebeu o aviso mesmo assim, ou diz que mandou/vai mandar o comprovante. Deixe "resposta" vazia: o sistema confere a ficha na escola e responde (se consta pago, confirma; se não, manda a ficha e explica). Só NÃO use se a conversa mostra que a ficha já foi conferida ("Conferi agora na ficha") e a pessoa insiste que está errado: aí é "atendente".
+- "atendente": pede para falar com uma pessoa; reclama ou está chateada; diz que pagou duas vezes ou que o valor cobrado está errado; pede desconto, isenção, negociação, mudança de valor ou de data; trancamento, saída ou desistência; diz que o cadastro está errado (nome, escola, e-mail, telefone de outra pessoa); continua sem conseguir entrar depois da orientação acima; dúvida sobre aulas, eventos, matrícula ou outro assunto fora do Portal. Deixe "resposta" vazia: o sistema avisa que um atendente vai responder.
+- "nenhuma": você mesmo responde, dentro das regras. Cabe aqui, sem chamar atendente:
+  • situação da contribuição, meses em atraso, pendências e próximo mês para pagar (só com os valores de DADOS DO ALUNO);
+  • como pagar (pelo Portal, no link de pagamento, ou com o código Pix por aqui) e que a confirmação aparece no Portal;
+  • como acessar o Portal (orientação acima);
+  • dúvidas sobre o aviso de Pix recebido: é um lembrete automático de que o Pix daquele mês está em aberto; quem já pagou pode desconsiderar (ou use "ja_pagou"); não há multa nem bloqueio por não pagar o Pix do aviso, e quem não vai pagar aquele Pix pode simplesmente ignorá-lo; dá para pedir um Pix novo quando quiser;
+  • "para onde vai o pagamento" / "qual escola recebe": a contribuição é da escola da pessoa (campo Escola em DADOS DO ALUNO);
+  • pergunta de quanto é a contribuição: o valor de "Contribuição mensal";
+  • mensagem que claramente veio por engano (assunto de outro serviço, outra pessoa): responda curto que parece ter vindo por engano e que você está por aqui para o Portal do Aluno;
+  • saudação ou agradecimento sozinho: responda curto e gentil, sem empurrar pagamento.
+- Se a pergunta exige um dado que NÃO está em DADOS DO ALUNO (data de vencimento, valor com desconto, soma de vários meses, histórico de anos anteriores), não invente: diga que pelo Portal a pessoa vê a situação completa, ofereça o Pix por aqui e, se ela insistir no dado, use "atendente".
 - Ao responder sobre pagamento, ofereça o código Pix por aqui ("se quiser, te mando o código Pix por aqui").
 
 SAÍDA: só um JSON, sem texto fora dele:
@@ -260,7 +357,7 @@ function motivoBloqueio(resposta: string, aluno: any): string | null {
 }
 
 /** Claude decide e redige. Erro do Claude = atendente (melhor uma pessoa do que silêncio). */
-async function planoClaude(telefone: string, conversa: string, alunoSimulado?: any, pixSimulado?: any): Promise<Plano> {
+async function planoClaude(telefone: string, conversa: string, alunoSimulado?: any, pixSimulado?: any, fichaSimulada?: any): Promise<Plano> {
     const aluno = alunoSimulado ?? await chamarPortal("/api/crm/aluno", { telefone });
     if (aluno?.erro) return { acao: "atendente", mensagens: [], motivo: "Portal indisponível: " + aluno.erro, status: "portal_erro", detalhe: aluno };
     if (aluno?.encontrado === false) return { acao: "atendente", mensagens: [TEXTO_NAO_ENCONTRADO], motivo: "aluno não encontrado no Portal pelo telefone", status: "nao_encontrado" };
@@ -279,7 +376,7 @@ async function planoClaude(telefone: string, conversa: string, alunoSimulado?: a
     const acao = String(d.acao || "").toLowerCase();
     if (acao === "pix") return { ...(await planoPix(telefone, pixSimulado)), detalhe: { ia: d } };
     if (acao === "atendente") return { acao: "atendente", mensagens: [], motivo: String(d.motivo || "a IA pediu atendente").slice(0, 300), status: "ia_atendente", detalhe: { ia: d } };
-    if (acao === "ja_pagou") return { acao: "ja_pagou", mensagens: [TEXTO_JA_PAGOU], status: "ia_ja_pagou", detalhe: { ia: d } };
+    if (acao === "ja_pagou") { const p = await planoJaPagou(telefone, fichaSimulada); return { ...p, status: "ia_" + p.status, detalhe: { ia: d, ...(p.detalhe as any ?? {}) } }; }
     const resposta = String(d.resposta || "").replace(/\*\*/g, "").replace(/\s—\s/g, ", ").trim();
     if (!resposta) return { acao: "nada", mensagens: [], status: "sem_resposta", detalhe: { ia: d } };
     const bloqueio = motivoBloqueio(resposta, aluno);
@@ -300,6 +397,16 @@ async function passarParaAtendente(chave: string, telefone: string, motivo: stri
 async function executar(chave: string, telefone: string, plano: Plano): Promise<{ status: string; enviadas: number }> {
     let enviadas = 0;
     const mensagens = plano.acao === "atendente" && plano.mensagens.length === 0 ? [TEXTO_ATENDENTE] : plano.mensagens;
+    if (plano.avisoAdmin) await avisarAdmin(plano.avisoAdmin);
+    if (plano.imagem) {
+        const e = await enviarImagem(telefone, plano.imagem.url, plano.imagem.caption);
+        if (!e.ok) {
+            // A Meta não aceitou a imagem: manda a legenda como texto, sem o "(print acima)".
+            const t = await enviarTexto(telefone, plano.imagem.caption.replace(" (print acima)", ""));
+            if (!t.ok) return { status: "falha_envio: " + String(t.erro || e.erro || "").slice(0, 200), enviadas };
+        }
+        enviadas++;
+    }
     for (const texto of mensagens) {
         const e = await enviarTexto(telefone, texto);
         if (!e.ok) return { status: "falha_envio: " + String(e.erro || "").slice(0, 200), enviadas };
@@ -395,7 +502,7 @@ async function responder(chave: string, mensagemId: number | null, esperaSegundo
     const telefone = String(ultima.telefone_whatsapp);
     const plano = direta === "pix" ? await planoPix(telefone)
         : direta === "nao_vou_pagar" ? await planoNaoVouPagar(telefone)
-        : direta === "ja_pagou" ? { acao: "ja_pagou" as const, mensagens: [TEXTO_JA_PAGOU], status: "ja_pagou" }
+        : direta === "ja_pagou" ? await planoJaPagou(telefone)
         : direta === "atendente" ? { acao: "atendente" as const, mensagens: [], motivo: "tocou em \"Falar com atendente\"", status: "pediu_atendente" }
         : await planoClaude(telefone, h.texto);
 
@@ -406,7 +513,8 @@ async function responder(chave: string, mensagemId: number | null, esperaSegundo
     if (!aindaLigado?.bot_ligado) { await fechar("robo_desligado"); return { chave, pulado: "robô desligado enquanto pensava" }; }
 
     const r = await executar(chave, telefone, plano);
-    await fechar(r.status, { acao: plano.acao, resposta: plano.acao === "pix" ? plano.mensagens[0] : plano.mensagens.join("\n---\n") || null, detalhe: { motivo: plano.motivo ?? null, ...(plano.detalhe as any ?? {}) } });
+    const respostaGravada = plano.acao === "pix" ? plano.mensagens[0] : [plano.imagem ? `[Imagem] ${plano.imagem.caption}` : null, ...plano.mensagens].filter(Boolean).join("\n---\n") || null;
+    await fechar(r.status, { acao: plano.acao, resposta: respostaGravada, detalhe: { motivo: plano.motivo ?? null, ...(plano.detalhe as any ?? {}) } });
     return { chave, status: r.status, acao: plano.acao, enviadas: r.enviadas };
 }
 
@@ -425,16 +533,20 @@ async function simular(corpo: any) {
         : (corpo.pix ?? { encontrado: true, emDia: false, mes: "dezembro/2026", valor: 150, pix: "00020126580014br.gov.bcb.pix-TESTE-NAO-PAGAR", pendencias: 0 });
     // "Não vou pagar este" no teste não muda nada no Portal (só com nao_vou_pagar_real=true).
     const naoVouPagarDoTeste = corpo.nao_vou_pagar_real === true ? undefined : (corpo.nao_vou_pagar ?? { encontrado: true, ok: true, mes: "dezembro/2026" });
+    // "Já paguei" no teste não entra no Portal/Mercúrio (só com ficha_real=true); usa `ficha` ou uma ficha fictícia paga.
+    const fichaDoTeste = corpo.ficha_real === true ? undefined
+        : (corpo.ficha ?? { encontrado: true, nome: "Teste", filial: "Teste", mesAtual: "12/2026", mesAtualPago: true, mesesEmAberto: [], imagemPng: null, fonte: "portal" });
     const plano: Plano = direta === "pix" ? await planoPix(telefone, pixDoTeste)
         : direta === "nao_vou_pagar" ? await planoNaoVouPagar(telefone, naoVouPagarDoTeste)
-        : direta === "ja_pagou" ? { acao: "ja_pagou" as const, mensagens: [TEXTO_JA_PAGOU], status: "ja_pagou" }
+        : direta === "ja_pagou" ? await planoJaPagou(telefone, fichaDoTeste)
         : direta === "atendente" ? { acao: "atendente", mensagens: [], motivo: "tocou em \"Falar com atendente\"", status: "pediu_atendente" }
-        : await planoClaude(telefone, conversa, corpo.aluno, pixDoTeste);
+        : await planoClaude(telefone, conversa, corpo.aluno, pixDoTeste, fichaDoTeste);
     const mensagens = plano.acao === "atendente" && !plano.mensagens.length ? [TEXTO_ATENDENTE] : plano.mensagens;
-    const resultado: any = { contato_no_portal: !!contato, direta, acao: plano.acao, status: plano.status, motivo: plano.motivo ?? null, mensagens: corpo.admin ? mensagens.map((m) => m.slice(0, 400)) : mensagens };
+    const resultado: any = { contato_no_portal: !!contato, direta, acao: plano.acao, status: plano.status, motivo: plano.motivo ?? null, mensagens: corpo.admin ? mensagens.map((m) => m.slice(0, 400)) : mensagens, imagem: plano.imagem ?? null, aviso_admin: plano.avisoAdmin ?? null };
     if (corpo.enviar_admin) {
         const envios = [];
-        for (const m of [`🧪 Teste do robô do Portal (${tipo}: "${texto.slice(0, 80)}") — ${mensagens.length} mensagem(ns) abaixo:`, ...mensagens]) envios.push(await enviarAoAdmin(m));
+        const comImagem = plano.imagem ? [`[Imagem: ${plano.imagem.url}]\n${plano.imagem.caption}`, ...mensagens] : mensagens;
+        for (const m of [`🧪 Teste do robô do Portal (${tipo}: "${texto.slice(0, 80)}") — ${comImagem.length} mensagem(ns) abaixo:`, ...comImagem]) envios.push(await enviarAoAdmin(m));
         resultado.envio_admin = envios;
     }
     return resultado;
