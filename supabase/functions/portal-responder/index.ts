@@ -326,7 +326,9 @@ async function planoPix(telefone: string, pixSimulado?: any): Promise<Plano> {
         mensagens: [
             `${abertura ?? `Aqui está o Pix da sua contribuição de ${p.mes}: ${reais(Number(p.valor))}${pend}.`}\nCopie o código da próxima mensagem e cole no app do seu banco, em Pix > Pix Copia e Cola.`,
             String(p.pix),
-            `Depois do pagamento, a confirmação aparece no Portal do Aluno: ${PORTAL_BASE}/portal`,
+            // Dono, 05/12/2026, noite: junto com o Pix vai o link do Portal, a orientação de acompanhar e a dica das notificações.
+            `Depois do pagamento, a confirmação aparece no Portal do Aluno: ${PORTAL_BASE}/portal
+Acesse e acompanhe sua situação em tempo real. Se ativar as notificações, você recebe os lembretes direto no celular. 📲`,
         ],
         status: "pix_enviado",
         detalhe: { mes: p.mes, valor: p.valor, pendencias: p.pendencias ?? null, carrinho: p.carrinho === true },
