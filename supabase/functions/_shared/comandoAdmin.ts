@@ -110,7 +110,16 @@ export async function tratarComandoAdmin(msg: any): Promise<void> {
     const texto = String(msg.text?.body || "").trim().toLowerCase();
 
     if (!PALAVRAS_CONFIRMACAO.includes(texto)) {
-        await enviarParaAdmin("Não entendi — responda *SIM* pra eu enviar as sugestões de resposta pendentes.");
+        // 06/12/2026 (dono: "faça os dois"): qualquer outro texto do dono vai para o dono-responder (pergunta ao Portal
+        // ou ordem "cc:" para a sessão local do Claude Code). Em segundo plano, para o webhook responder à Meta na hora.
+        const url = `${Deno.env.get("SUPABASE_URL")}/functions/v1/dono-responder`;
+        const chamada = fetch(url, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ telefone: String(msg.from), texto: String(msg.text?.body || "") }),
+        }).then((r) => r.text()).catch((e) => console.warn("[admin] dono-responder:", e));
+        const rt = (globalThis as any).EdgeRuntime;
+        if (rt?.waitUntil) rt.waitUntil(chamada); else await chamada;
         return;
     }
 
