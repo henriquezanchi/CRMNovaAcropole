@@ -137,6 +137,15 @@ async function tetoDoDia(limiteMeta: number, qualidade: Qualidade, ajustar: bool
     return { teto, efetivo };
 }
 
+// Teto total das campanhas por dia, somando todos os números (06/12/2026, pedido do usuário: "mande 1.000 mensagens
+// por dia... o restante será utilizado pelo Portal"). Cada número continua com teto/rampa/freios próprios; este é o
+// limite da soma. Vazio ou 0 = sem limite total (só os tetos de cada número).
+async function tetoTotalCampanhas(): Promise<number> {
+    const { data } = await supabaseAdmin.from("campanha_parametros").select("teto_total_campanhas").eq("id", 1).maybeSingle();
+    const n = Number(data?.teto_total_campanhas || 0);
+    return n > 0 ? n : Infinity;
+}
+
 function followupPermitido(c: any, qualidade: Qualidade): boolean {
     return !!c.template_followup && !MODELOS_PROIBIDOS_FOLLOWUP.has(c.template_followup) && !qualidade.semFollowup;
 }
@@ -796,7 +805,9 @@ async function enviar() {
     await avisarPagamento(agencia.pagamento.bloqueado);
     // Com pagamento bloqueado num número, só 1 envio de teste por vez sai por ele.
     const testeLiberado = new Map(pool.map((n) => [n.id, n.pagamento.podeTestar]));
-    const semVagaTeto = (n: NumeroPool) => n.qualidade.pausar || n.enviadosHoje >= n.teto.efetivo;
+    const tetoTotal = await tetoTotalCampanhas();
+    let enviadosHojeTotal = Number.isFinite(tetoTotal) ? await enviadosHojeCampanhas() : 0;
+    const semVagaTeto = (n: NumeroPool) => n.qualidade.pausar || n.enviadosHoje >= n.teto.efetivo || enviadosHojeTotal >= tetoTotal;
     const semVagaLimite = (n: NumeroPool) => semVagaTeto(n) || usadosNoPortfolio(n, pool) >= n.limite - n.margem;
     const podeEnviarPor = (n: NumeroPool) => !semVagaLimite(n) && (!n.pagamento.bloqueado || testeLiberado.get(n.id));
     for (const it of itens) {
@@ -864,7 +875,7 @@ async function enviar() {
             await finalizar("cancelado", { motivo: qualidade.semFollowup ? `sem 2ª tentativa: ${qualidade.motivo}` : "modelo de 2ª tentativa não permitido" });
             continue;
         }
-        const motivoTeto = () => `teto do dia atingido (${pool.map((n) => `${n.nome}: ${n.teto.efetivo}${n.qualidade.motivo ? ", " + n.qualidade.motivo : ""}`).join("; ")})`;
+        const motivoTeto = () => enviadosHojeTotal >= tetoTotal ? `teto total do dia atingido (${tetoTotal})` : `teto do dia atingido (${pool.map((n) => `${n.nome}: ${n.teto.efetivo}${n.qualidade.motivo ? ", " + n.qualidade.motivo : ""}`).join("; ")})`;
         if (pool.every(semVagaTeto)) {
             // Teto do dia atingido em todos os números (ou reduzido pela qualidade). Cancelado volta a ser candidato amanhã.
             await finalizar("cancelado", { motivo: motivoTeto() });
@@ -954,6 +965,7 @@ async function enviar() {
         if (envio.ok) {
             numero.usados24h++;
             numero.enviadosHoje++;
+            enviadosHojeTotal++;
             await finalizar("enviado", { enviado_em: momentoEnvio, wa_message_id: envio.dados?.wa_message_id ?? null, phone_number_id: numero.id,
                 evento_id: c.evento_id && !c.config?.pos_evento && modelo === "convite_palestra" ? c.evento_id : null });
             if (c.evento_id && it.tipo === "convite" && !c.config?.pos_evento) {
@@ -1063,7 +1075,9 @@ Deno.serve(async (req) => {
                 .flatMap((c: any) => [c.template_convite, c.config?.template_sem_presenca, c.config?.template_fallback]
                 .filter(Boolean).map((m: string) => chaveModelo(m, c.template_idioma))))];
             const capacidade = (n: NumeroPool) => (n.extra && !modelosConvite.every((m) => n.modelos?.has(m)) ? 0 : n.teto.efetivo);
-            const teto = { teto: pool.reduce((t, n) => t + n.teto.teto, 0), efetivo: capacidadePorPortfolio(pool, capacidade) };
+            const tetoTotal = await tetoTotalCampanhas();
+            const teto = { teto: Math.min(pool.reduce((t, n) => t + n.teto.teto, 0), tetoTotal),
+                efetivo: Math.min(capacidadePorPortfolio(pool, capacidade), tetoTotal) };
             const numeros = resumoPool(pool).map((r, k) => ({ ...r, capacidadePlanejada: capacidade(pool[k]),
                 modelosFaltando: pool[k].extra ? modelosConvite.filter((m) => !pool[k].modelos?.has(m)) : [] }));
             const assuntosContinuas = await prepararContinuas(campanhas);

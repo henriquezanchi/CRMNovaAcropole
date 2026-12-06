@@ -12115,3 +12115,15 @@ e apagado (disparo 5).
 - **Padrão do Henrique no atendimento** (05/12/2026): seção "QUANDO A PESSOA NÃO RECONHECE O ATRASO" no prompt do portal-responder (acolher sem culpar; regra do mês mais antigo; meses sem pagamento localizado com valor; pedir comprovantes; mês atual não está atrasado). "ja_pagou" só para a afirmação simples; questionamento vai para a IA com esse roteiro. Comprovante (imagem/arquivo) de quem tem mês sem pagamento localizado → acusa recebimento e passa ao atendente (`comprovante_para_conferir`); quem está em dia recebe o texto do "já paguei".
 - **Modelos da Anthropic** (05/12/2026): Sonnet 4.5 foi aposentado em 30/11; portal-responder e campanha-responder usam `claude-sonnet-5-5` (reserva Haiku). Modelos novos devolvem um bloco `thinking` antes do `text`: `_shared/anthropic.ts` já pega o bloco de texto e usa max_tokens ≥ 2000; qualquer chamada direta à API deve fazer o mesmo.
 - **Mensagem do dono (WHATSAPP_NUMERO_ADMIN)** também é gravada em `mensagens_whatsapp` antes de virar comando, para o `whatsapp-send` enxergar a janela de 24h e o Portal conseguir avisar o dono pelo número oficial.
+
+## Campanhas: 1.000 mensagens por dia (06/12/2026)
+
+Pedido do dono: com os números novos, as campanhas das escolas mandam 1.000/dia; o resto dos limites fica para o
+Portal. `migracao_campanhas_1000_dia.sql` (JÁ RODADA): `campanha_parametros.teto_total_campanhas = 1000` (teto da
+SOMA de todos os números; vazio/0 = sem teto total); tetos por número: agência segue a rampa (100), 3193-1452 240,
+3193-1307 660. 3193-1564 continua com "Usar nos disparos" desligado; ao ligar, entra começando em `teto_inicial` e o
+teto total segura 1.000. `campanha-whatsapp`: `tetoTotalCampanhas()` limita o planejamento e o envio (cancela com
+"teto total do dia atingido"); freios de qualidade por número inalterados (fora do verde, o teto do número volta a
+`teto_inicial` no ajuste seguinte). As 1.000 vão quase todas para as campanhas contínuas, divididas pela raiz do banco
+a convidar de cada escola (Jardim América ~252, Rio Verde ~152, Cidade Jardim ~122...). O Portal (`portal-disparo`)
+usa as vagas que sobram em cada portfólio. Planejamento de mensagens (`js/planejamento-mensagens.js`) respeita o teto total.

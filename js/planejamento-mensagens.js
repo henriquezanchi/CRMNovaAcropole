@@ -97,7 +97,7 @@ async function renderizarPlanejamentoMensagens() {
 
         const [{ data: campanhas, error: e1 }, { data: param }, { data: saudes }, { data: conexoes }] = await Promise.all([
             sb.from('campanhas_whatsapp').select('id, slug, nome, filiais, evento_id, evento_data_curta, inicio, fim_convites, cota_diaria, config').eq('ativa', true),
-            sb.from('campanha_parametros').select('teto_diario, teto_inicial').eq('id', 1).maybeSingle(),
+            sb.from('campanha_parametros').select('teto_diario, teto_inicial, teto_total_campanhas').eq('id', 1).maybeSingle(),
             sb.from('whatsapp_saude_conta').select('phone_number_id, quality_rating, status, messaging_limit_tier').order('verificado_em', { ascending: false }).limit(60),
             sb.from('whatsapp_conexoes_status').select('phone_number_id, estado, usar_no_crm, extra_campanhas, teto_campanha'),
         ]);
@@ -144,7 +144,9 @@ async function renderizarPlanejamentoMensagens() {
         const extras = (conexoes || []).filter((c) => c.extra_campanhas && c.usar_no_crm && c.estado === 'conectado');
         const capacidadeExtras = extras.reduce((t, c) => t + capacidadeNumero(saudePorNumero.get(String(c.phone_number_id)), Number(c.teto_campanha ?? param?.teto_inicial ?? 100)).efetivo, 0);
         const limiteMeta = agenciaCap.limite + extras.reduce((t, c) => t + capacidadeNumero(saudePorNumero.get(String(c.phone_number_id)), 0).limite, 0);
-        const tetoEfetivo = agenciaCap.efetivo + capacidadeExtras;
+        // Teto total das campanhas por dia (06/12/2026: 1.000; o resto dos limites fica para o Portal).
+        const tetoTotal = Number(param?.teto_total_campanhas || 0);
+        const tetoEfetivo = tetoTotal > 0 ? Math.min(agenciaCap.efetivo + capacidadeExtras, tetoTotal) : agenciaCap.efetivo + capacidadeExtras;
 
         // Projeção dia a dia.
         const previsto = new Map();   // chave "campanha|dia" -> convites
