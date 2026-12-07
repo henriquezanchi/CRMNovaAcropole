@@ -56,6 +56,16 @@
 // Números de disparo (04/12/2026): o aviso de Pix sai pelo número da conversa com a pessoa ou pelo de mais folga entre a
 //   agência e os números de disparo liberados com o modelo aprovado (_shared/numeros-disparo.ts); sem vaga, pela agência.
 //   As respostas do robô seguem saindo pelo número em que a pessoa escreveu (whatsapp-send).
+// Escolha dos meses do Pix (07/12/2026, decisão do dono: a pessoa escolhe "Só o mais antigo" ou "Todos os abertos",
+//   como o Portal web já faz com o Pix de vários meses). Quando a pessoa pede o Pix (botão "Receber código Pix" ou
+//   pedido por texto/IA) e tem MAIS DE UM mês em aberto (/api/crm/pix-abertos no Portal, só consulta), sai o modelo
+//   UTILITY portal_pix_escolha_meses ("Você tem {{2}} meses em aberto, somando {{3}}") com os dois botões, pelo mesmo
+//   número da conversa. O botão "Só o mais antigo" gera o Pix de sempre (/api/crm/pix) e "Todos os abertos" o Pix único
+//   de todos os meses (/api/crm/pix com meses:"todos"; carrinho do Portal). Um mês só, modelo ainda não aprovado, número
+//   da conversa sem o modelo, Portal com erro ou falha no envio do modelo: cai no fluxo de sempre (Pix do mais antigo).
+//   Botão sem contexto (tocado dias depois) vale do mesmo jeito: gera o Pix pedido; sem mês em aberto, "está em dia".
+//   Modelo criado uma única vez pelo mecanismo dos automáticos (MODELOS_AUTOMATICOS); à mão: {acao:"criar_modelo",
+//   modelo:"pix_escolha"}; situação: {acao:"status_modelo", modelo:"pix_escolha"}.
 // Idempotência: portal_respostas_bot (chave primária = mensagem) impede responder a mesma mensagem duas vezes.
 // Deploy: npx supabase functions deploy portal-responder --no-verify-jwt   (só aceita o token interno)
 import { supabaseAdmin } from "../_shared/supabaseAdmin.ts";
@@ -63,7 +73,7 @@ import { chamarClaude } from "../_shared/anthropic.ts";
 import { montarHistoricoWpp } from "../_shared/historico-wpp.ts";
 // Detecção compartilhada (campanha) + a saudação "Você iniciou uma conversa com..." tratada em ehSaudacaoAutomaticaPortal.
 import { ehRespostaAutomatica } from "../_shared/resposta-automatica.ts";
-import { chamarPortal, chaveTelefone, contatoDoPortal, MODELO_CONTRIBUICAO_RECEBIDA, MODELO_CONVITE_PORTAL, MODELO_PIX_CARRINHO_EM_ABERTO, MODELO_PIX_EM_ABERTO, MODELO_PORTAL, NOME_ROBO_PORTAL } from "../_shared/portal.ts";
+import { chamarPortal, chaveTelefone, contatoDoPortal, MODELO_CONTRIBUICAO_RECEBIDA, MODELO_CONVITE_PORTAL, MODELO_PIX_CARRINHO_EM_ABERTO, MODELO_PIX_EM_ABERTO, MODELO_PIX_ESCOLHA_MESES, MODELO_PORTAL, NOME_ROBO_PORTAL } from "../_shared/portal.ts";
 import { NOME_TABELA_LEADS, NOME_TABELA_MENSAGENS } from "../_shared/supabaseAdmin.ts";
 import { temTagNaoContatar } from "../_shared/preferencia-contato.ts";
 import { GRAPH_VERSION, PHONE_ID_PADRAO, TOKEN_PADRAO } from "../_shared/whatsapp-numeros.ts";
@@ -118,8 +128,13 @@ export function ehSaudacaoAutomaticaPortal(texto: string): boolean {
 }
 
 /** Botões do modelo (e textos equivalentes curtos). */
-function intencaoDireta(texto: string, tipo: string): "pix" | "atendente" | "nao_vou_pagar" | "ja_pagou" | null {
+type IntencaoDireta = "pix" | "pix_mais_antigo" | "pix_todos" | "atendente" | "nao_vou_pagar" | "ja_pagou";
+function intencaoDireta(texto: string, tipo: string): IntencaoDireta | null {
     const t = semAcento(texto);
+    // Botões da escolha dos meses (07/12/2026). Antes de tudo: "só o mais antigo"/"todos os abertos" não podem cair
+    // em "ja_pagou" nem na IA. Valem também digitados.
+    if (/^so o mais antigo$/.test(t) || (tipo === "botao" && /mais antigo/.test(t))) return "pix_mais_antigo";
+    if (/^todos os abertos$/.test(t) || (tipo === "botao" && /todos os abertos/.test(t))) return "pix_todos";
     // "Já paguei" curto e sem reclamação (05/12/2026): confere a ficha da escola e responde, sem atendente. Inclui
     // "paguei mas ainda aparece em aberto" (a conferência resolve). Frases longas ou com "não"/"errado" vão para a IA.
     if (t.length <= 120 && /\b(ja|já)? ?(paguei|pago|pagou|quitei|quitado|realizad[oa]|efetuad[oa]|feito)\b/.test(t) && /pag|quit/.test(t) && !/n[aã]o|nao|porem|errad|cobran|duas vezes|dobro/.test(t)) return "ja_pagou";
@@ -239,7 +254,9 @@ function conferirComprovante(c: Comprovante, aluno: any): { nota: string; bate: 
     return { nota: partes.join(" · "), bate };
 }
 
-type Plano = { acao: "pix" | "atendente" | "responder" | "nada" | "nao_vou_pagar" | "ja_pagou"; mensagens: string[]; motivo?: string; status: string; detalhe?: unknown; imagem?: { url: string; caption: string }; avisoAdmin?: string };
+// `modelo` (07/12/2026): em vez de texto, sai um modelo com botões (escolha dos meses do Pix) pelo número da conversa;
+// `numero` null só na simulação (nada é enviado).
+type Plano = { acao: "pix" | "atendente" | "responder" | "nada" | "nao_vou_pagar" | "ja_pagou" | "escolher_meses"; mensagens: string[]; motivo?: string; status: string; detalhe?: unknown; imagem?: { url: string; caption: string }; avisoAdmin?: string; modelo?: { nome: string; params: string[]; texto: string; numero: NumeroEnvio | null } };
 
 /* "JÁ PAGUEI" COM CONFERÊNCIA NA FICHA (05/12/2026) */
 
@@ -307,9 +324,10 @@ async function planoJaPagou(telefone: string, fichaSimulada?: any): Promise<Plan
         status: "ja_pagou_em_aberto", detalhe: { fonte: f.fonte ?? null, mesesEmAberto: emAberto, capturadoEm: f.capturadoEm ?? null, semPrint: true } };
 }
 
-/** Pix pelo Portal: mês/valor, código sozinho e uma linha final. Sem Pix, explica e (no erro) chama atendente. */
-async function planoPix(telefone: string, pixSimulado?: any): Promise<Plano> {
-    const p = pixSimulado ?? await chamarPortal("/api/crm/pix", { telefone });
+/** Pix pelo Portal: mês/valor, código sozinho e uma linha final. Sem Pix, explica e (no erro) chama atendente.
+ * `meses: "todos"` (07/12/2026): Pix único de todos os meses em aberto (o Portal devolve como carrinho). */
+async function planoPix(telefone: string, pixSimulado?: any, meses?: "todos"): Promise<Plano> {
+    const p = pixSimulado ?? await chamarPortal("/api/crm/pix", meses === "todos" ? { telefone, meses } : { telefone });
     if (p?.erro && p?.encontrado === undefined) return { acao: "atendente", mensagens: [], motivo: "Pix não gerado: " + p.erro, status: "pix_falhou", detalhe: p };
     if (p?.encontrado === false) return { acao: "atendente", mensagens: [TEXTO_NAO_ENCONTRADO], motivo: "aluno não encontrado no Portal pelo telefone", status: "nao_encontrado" };
     if (p?.erro) {
@@ -331,7 +349,57 @@ async function planoPix(telefone: string, pixSimulado?: any): Promise<Plano> {
 Acesse e acompanhe sua situação em tempo real. Se ativar as notificações, você recebe os lembretes direto no celular. 📲`,
         ],
         status: "pix_enviado",
-        detalhe: { mes: p.mes, valor: p.valor, pendencias: p.pendencias ?? null, carrinho: p.carrinho === true },
+        detalhe: { mes: p.mes, valor: p.valor, pendencias: p.pendencias ?? null, carrinho: p.carrinho === true, meses: meses ?? "mais_antigo" },
+    };
+}
+
+/* ESCOLHA DOS MESES DO PIX (07/12/2026) */
+
+function textoModeloEscolhaMeses(nome: string, quantidade: string, total: string) {
+    return `Olá, ${nome}! Você tem ${quantidade} meses de contribuição em aberto, somando ${total}. Quer o Pix só do mês mais antigo ou de todos os abertos? Toque em um dos botões abaixo.`;
+}
+
+/**
+ * Número pelo qual a pergunta sai: o mesmo da conversa (a pessoa acabou de escrever por ele), desde que ele esteja no
+ * rodízio com o modelo aprovado (agência ou número de disparo). Conversa por outro número, ou número sem o modelo:
+ * null (quem chama cai no fluxo de sempre). A aprovação na agência é conferida antes, por modeloPixAprovado.
+ */
+async function numeroDaConversa(chave: string, modelo: string): Promise<NumeroEnvio | null> {
+    const ultima = await ultimaConversa(chave);
+    if (!ultima) return null;
+    if (ultima.phoneId === PHONE_ID_PADRAO) {
+        return { id: PHONE_ID_PADRAO, nome: "agência", extra: false, waba: Deno.env.get("WHATSAPP_WABA_ID") || null, token: TOKEN_PADRAO,
+            portfolio: "agencia", limite: 250, qualidade: "", status: "", usados24h: 0 };
+    }
+    const pool = await numerosDeEnvio([modelo]).catch((e) => { console.warn("rodízio indisponível para a escolha dos meses:", e); return [] as NumeroEnvio[]; });
+    return pool.find((n) => n.id === ultima.phoneId) ?? null;
+}
+
+/**
+ * Pedido de Pix: com mais de um mês em aberto e o modelo aprovado, pergunta "só o mais antigo ou todos?" (modelo com
+ * dois botões) em vez de gerar o Pix na hora; a resposta ao botão vira pix_mais_antigo/pix_todos. Em qualquer outro
+ * caso (um mês só, em dia, modelo não aprovado, número da conversa sem o modelo, Portal com erro) o fluxo é o de
+ * sempre: o Pix do mês mais antigo. Nada é criado no Portal nesta consulta.
+ * Simulação: `abertosSimulado` dispensa a consulta ao Portal, a aprovação do modelo e o número (não envia nada).
+ */
+async function planoEscolhaMeses(telefone: string, chave: string | null, abertosSimulado?: any, pixSimulado?: any): Promise<Plano> {
+    const simulando = abertosSimulado !== undefined;
+    if (!simulando && !(await modeloPixAprovado(MODELO_PIX_ESCOLHA_MESES))) return planoPix(telefone, pixSimulado);
+    const a = abertosSimulado ?? await chamarPortal("/api/crm/pix-abertos", { telefone });
+    if (a?.encontrado === false) return { acao: "atendente", mensagens: [TEXTO_NAO_ENCONTRADO], motivo: "aluno não encontrado no Portal pelo telefone", status: "nao_encontrado" };
+    const quantidade = Number(a?.quantidade), total = Number(a?.total);
+    if (a?.erro || !a?.pelaCora || !(quantidade > 1) || !Number.isFinite(total) || total <= 0) {
+        const p = await planoPix(telefone, pixSimulado);
+        return a?.erro ? { ...p, detalhe: { ...(p.detalhe as any ?? {}), abertosErro: String(a.erro).slice(0, 200) } } : p;
+    }
+    const numero = simulando ? null : await numeroDaConversa(chave ?? chaveTelefone(telefone) ?? "", MODELO_PIX_ESCOLHA_MESES);
+    if (!simulando && !numero) return { ...(await planoPix(telefone, pixSimulado)), detalhe: { semNumeroComModelo: true } };
+    const nome = String(a?.primeiroNome || (chave ? (await contatoDoPortal(chave))?.nome : null) || "tudo bem").split(" ")[0];
+    const params = [nome, String(quantidade), reais(total)];
+    return {
+        acao: "escolher_meses", mensagens: [], status: "pix_escolha_enviada",
+        modelo: { nome: MODELO_PIX_ESCOLHA_MESES, params, texto: textoModeloEscolhaMeses(params[0], params[1], params[2]), numero },
+        detalhe: { quantidade, total, meses: Array.isArray(a?.meses) ? a.meses : null },
     };
 }
 
@@ -479,7 +547,7 @@ function motivoBloqueio(resposta: string, aluno: any): string | null {
 }
 
 /** Claude decide e redige. Erro do Claude = atendente (melhor uma pessoa do que silêncio). */
-async function planoClaude(telefone: string, conversa: string, alunoSimulado?: any, pixSimulado?: any, fichaSimulada?: any): Promise<Plano> {
+async function planoClaude(telefone: string, conversa: string, alunoSimulado?: any, pixSimulado?: any, fichaSimulada?: any, abertosSimulado?: any): Promise<Plano> {
     const aluno = alunoSimulado ?? await chamarPortal("/api/crm/aluno", { telefone });
     if (aluno?.erro) return { acao: "atendente", mensagens: [], motivo: "Portal indisponível: " + aluno.erro, status: "portal_erro", detalhe: aluno };
     if (aluno?.encontrado === false) return { acao: "atendente", mensagens: [TEXTO_NAO_ENCONTRADO], motivo: "aluno não encontrado no Portal pelo telefone", status: "nao_encontrado" };
@@ -497,7 +565,7 @@ async function planoClaude(telefone: string, conversa: string, alunoSimulado?: a
         return { acao: "atendente", mensagens: [], motivo: "IA devolveu formato inválido", status: "ia_json_invalido", detalhe: { bruto: r.texto.slice(0, 500) } };
     }
     const acao = String(d.acao || "").toLowerCase();
-    if (acao === "pix") return { ...(await planoPix(telefone, pixSimulado)), detalhe: { ia: d } };
+    if (acao === "pix") { const p = await planoEscolhaMeses(telefone, chaveTelefone(telefone), abertosSimulado, pixSimulado); return { ...p, detalhe: { ia: d, ...(p.detalhe as any ?? {}) } }; }
     if (acao === "atendente") return { acao: "atendente", mensagens: [], motivo: String(d.motivo || "a IA pediu atendente").slice(0, 300), status: "ia_atendente", detalhe: { ia: d } };
     // Afastado/trancou/saiu (dono, 05/12/2026, caso Hannah/BSB): resposta fixa, sem atendente; vai sozinho para a gaveta.
     if (acao === "afastado") return { acao: "responder", mensagens: [TEXTO_AFASTADO], status: "ia_afastado", detalhe: { ia: d } };
@@ -523,6 +591,16 @@ async function executar(chave: string, telefone: string, plano: Plano): Promise<
     let enviadas = 0;
     const mensagens = plano.acao === "atendente" && plano.mensagens.length === 0 ? [TEXTO_ATENDENTE] : plano.mensagens;
     if (plano.avisoAdmin) await avisarAdmin(plano.avisoAdmin);
+    // Escolha dos meses do Pix (07/12/2026): modelo com botões pelo número da conversa. Se a Meta recusar o envio,
+    // cai no fluxo de sempre (Pix do mês mais antigo), para a pessoa não ficar sem resposta.
+    if (plano.modelo) {
+        if (!plano.modelo.numero) return { status: "falha_envio: sem número para o modelo", enviadas };
+        const cad = await cadastroDoTelefone(chave);
+        const e = await enviarModeloDoPortal({ modelo: plano.modelo.nome, params: plano.modelo.params, texto: plano.modelo.texto, telefone, referencia: "" }, cad, plano.modelo.numero, NOME_ROBO_PORTAL);
+        if (e.ok) return { status: plano.status, enviadas: enviadas + 1 };
+        console.warn("portal-responder: modelo da escolha dos meses recusado, vai o Pix do mais antigo:", e.erro);
+        return executar(chave, telefone, await planoPix(telefone));
+    }
     if (plano.imagem) {
         const e = await enviarImagem(telefone, plano.imagem.url, plano.imagem.caption);
         if (!e.ok) {
@@ -673,7 +751,9 @@ async function responder(chave: string, mensagemId: number | null, esperaSegundo
     const contatoAtual = await contatoDoPortal(chave);
     const plano = contatoAtual && escolaSemContribuicao(contatoAtual.filial) && direta && direta !== "atendente"
             ? { acao: "responder" as const, mensagens: [TEXTO_CONTRIBUICAO_INDISPONIVEL], status: "contribuicao_indisponivel" }
-        : direta === "pix" ? await planoPix(telefone)
+        : direta === "pix" ? await planoEscolhaMeses(telefone, chave)
+        : direta === "pix_mais_antigo" ? await planoPix(telefone)
+        : direta === "pix_todos" ? await planoPix(telefone, undefined, "todos")
         : direta === "nao_vou_pagar" ? await planoNaoVouPagar(telefone)
         : direta === "ja_pagou" ? await planoJaPagou(telefone)
         : direta === "atendente" ? { acao: "atendente" as const, mensagens: [], motivo: "tocou em \"Falar com atendente\"", status: "pediu_atendente" }
@@ -686,7 +766,7 @@ async function responder(chave: string, mensagemId: number | null, esperaSegundo
     if (!aindaLigado?.bot_ligado) { await fechar("robo_desligado"); return { chave, pulado: "robô desligado enquanto pensava" }; }
 
     const r = await executar(chave, telefone, plano);
-    const respostaGravada = plano.acao === "pix" ? plano.mensagens[0] : [plano.imagem ? `[Imagem] ${plano.imagem.caption}` : null, ...plano.mensagens].filter(Boolean).join("\n---\n") || null;
+    const respostaGravada = plano.acao === "pix" ? plano.mensagens[0] : plano.modelo ? plano.modelo.texto : [plano.imagem ? `[Imagem] ${plano.imagem.caption}` : null, ...plano.mensagens].filter(Boolean).join("\n---\n") || null;
     await fechar(r.status, { acao: plano.acao, resposta: respostaGravada, detalhe: { motivo: plano.motivo ?? null, ...(plano.detalhe as any ?? {}) } });
     return { chave, status: r.status, acao: plano.acao, enviadas: r.enviadas };
 }
@@ -709,15 +789,20 @@ async function simular(corpo: any) {
     // "Já paguei" no teste não entra no Portal/Mercúrio (só com ficha_real=true); usa `ficha` ou uma ficha fictícia paga.
     const fichaDoTeste = corpo.ficha_real === true ? undefined
         : (corpo.ficha ?? { encontrado: true, nome: "Teste", filial: "Teste", mesAtual: "12/2026", mesAtualPago: true, mesesEmAberto: [], imagemPng: null, fonte: "portal" });
+    // Escolha dos meses (07/12/2026): `abertos` simulado (ex.: {quantidade:3,total:450,pelaCora:true}) monta a pergunta
+    // sem consultar o Portal nem a Meta; sem `abertos`, um mês só (fluxo de sempre). `abertos_real=true` consulta o Portal.
+    const abertosDoTeste = corpo.abertos_real === true ? undefined : (corpo.abertos ?? { encontrado: true, pelaCora: true, quantidade: 1, total: 150, meses: [{ mes: "dezembro/2026", valor: 150 }] });
     const plano: Plano = contato && escolaSemContribuicao(contato.filial) && direta && direta !== "atendente"
             ? { acao: "responder", mensagens: [TEXTO_CONTRIBUICAO_INDISPONIVEL], status: "contribuicao_indisponivel" }
-        : direta === "pix" ? await planoPix(telefone, pixDoTeste)
+        : direta === "pix" ? await planoEscolhaMeses(telefone, chave, abertosDoTeste, pixDoTeste)
+        : direta === "pix_mais_antigo" ? await planoPix(telefone, pixDoTeste)
+        : direta === "pix_todos" ? await planoPix(telefone, pixDoTeste, "todos")
         : direta === "nao_vou_pagar" ? await planoNaoVouPagar(telefone, naoVouPagarDoTeste)
         : direta === "ja_pagou" ? await planoJaPagou(telefone, fichaDoTeste)
         : direta === "atendente" ? { acao: "atendente", mensagens: [], motivo: "tocou em \"Falar com atendente\"", status: "pediu_atendente" }
-        : await planoClaude(telefone, conversa, corpo.aluno, pixDoTeste, fichaDoTeste);
-    const mensagens = plano.acao === "atendente" && !plano.mensagens.length ? [TEXTO_ATENDENTE] : plano.mensagens;
-    const resultado: any = { contato_no_portal: !!contato, direta, acao: plano.acao, status: plano.status, motivo: plano.motivo ?? null, mensagens: corpo.admin ? mensagens.map((m) => m.slice(0, 400)) : mensagens, imagem: plano.imagem ?? null, aviso_admin: plano.avisoAdmin ?? null };
+        : await planoClaude(telefone, conversa, corpo.aluno, pixDoTeste, fichaDoTeste, abertosDoTeste);
+    const mensagens = plano.acao === "atendente" && !plano.mensagens.length ? [TEXTO_ATENDENTE] : plano.modelo ? [`[Modelo ${plano.modelo.nome}] ${plano.modelo.texto}`] : plano.mensagens;
+    const resultado: any = { contato_no_portal: !!contato, direta, acao: plano.acao, status: plano.status, motivo: plano.motivo ?? null, mensagens: corpo.admin ? mensagens.map((m) => m.slice(0, 400)) : mensagens, imagem: plano.imagem ?? null, aviso_admin: plano.avisoAdmin ?? null, modelo: plano.modelo ? { nome: plano.modelo.nome, params: plano.modelo.params } : null };
     if (corpo.enviar_admin) {
         const envios = [];
         const comImagem = plano.imagem ? [`[Imagem: ${plano.imagem.url}]\n${plano.imagem.caption}`, ...mensagens] : mensagens;
@@ -857,11 +942,34 @@ const DEFINICAO_MODELO_AVISO_DONO = {
     ],
 };
 
+// Escolha dos meses do Pix (07/12/2026, decisão do dono): UTILITY, dois botões de resposta rápida. {{2}} = quantidade de
+// meses em aberto, {{3}} = total. Criado uma única vez pelo mecanismo dos automáticos; à mão: criar_modelo "pix_escolha".
+const DEFINICAO_MODELO_PIX_ESCOLHA = {
+    name: MODELO_PIX_ESCOLHA_MESES,
+    language: "pt_BR",
+    category: "UTILITY",
+    components: [
+        {
+            type: "BODY",
+            text: "Olá, {{1}}! Você tem {{2}} meses de contribuição em aberto, somando {{3}}. Quer o Pix só do mês mais antigo ou de todos os abertos? Toque em um dos botões abaixo.",
+            example: { body_text: [["Maria", "3", "R$ 450,00"]] },
+        },
+        {
+            type: "BUTTONS",
+            buttons: [
+                { type: "QUICK_REPLY", text: "Só o mais antigo" },
+                { type: "QUICK_REPLY", text: "Todos os abertos" },
+            ],
+        },
+    ],
+};
+
 // Modelos criados uma única vez na rodada do cron: definição, o que dizer ao administrador e o apelido de criar_modelo.
 const MODELOS_AUTOMATICOS = [
     { definicao: DEFINICAO_MODELO_PIX, rotulo: "aviso de Pix em aberto", apelido: "pix", prefixo: "" },
     { definicao: DEFINICAO_MODELO_PIX_CARRINHO, rotulo: "aviso de Pix em aberto", apelido: "pix_carrinho", prefixo: "carrinho: " },
     { definicao: DEFINICAO_MODELO_CONVITE, rotulo: "convite ao Portal do Aluno", apelido: "convite", prefixo: "convite: " },
+    { definicao: DEFINICAO_MODELO_PIX_ESCOLHA, rotulo: "escolha dos meses do Pix", apelido: "pix_escolha", prefixo: "escolha: " },
 ];
 
 function textoModeloPix(modelo: string, nome: string, mes: string, valor: string, validade: string) {
@@ -999,7 +1107,8 @@ async function enviarAvisoPix(it: ItemAvisoPix, cad: { pid: string | null; filia
 }
 
 /** Envia um modelo do Portal pelo número escolhido e grava em mensagens_whatsapp (seção Portal; os tiques vêm pelo webhook). */
-async function enviarModeloDoPortal(m: { modelo: string; params: string[]; texto: string; telefone: string; referencia: string }, cad: { pid: string | null; filial: string | null }, numero: NumeroEnvio): Promise<Envio> {
+// `autor` (07/12/2026): a pergunta da escolha dos meses é resposta do robô (NOME_ROBO_PORTAL), não aviso automático.
+async function enviarModeloDoPortal(m: { modelo: string; params: string[]; texto: string; telefone: string; referencia: string }, cad: { pid: string | null; filial: string | null }, numero: NumeroEnvio, autor: string = NOME_ENVIO_AVISO_PIX): Promise<Envio> {
     const { modelo, params } = m;
     const envio = await enviarModeloPor(numero, {
         messaging_product: "whatsapp", to: m.telefone, type: "template",
@@ -1011,9 +1120,9 @@ async function enviarModeloDoPortal(m: { modelo: string; params: string[]; texto
     const registro = {
         pessoaIdentificador: cad.pid, telefone_whatsapp: m.telefone, filial: cad.filial, direcao: "saida", tipo: "template",
         corpo_texto: m.texto, phone_number_id_meta: numero.id,
-        atendente_nome: NOME_ENVIO_AVISO_PIX,
+        atendente_nome: autor,
     };
-    const extra = { template_nome: modelo, template_idioma: "pt_BR", template_params: params, portal_charge_id: m.referencia };
+    const extra = { template_nome: modelo, template_idioma: "pt_BR", template_params: params, portal_charge_id: m.referencia || null };
     if (!resp.ok || j?.error) {
         await supabaseAdmin.from(NOME_TABELA_MENSAGENS).insert({ ...registro, wa_status: "falhou", wa_status_erro: j?.error ?? { message: "erro desconhecido" }, payload_bruto: { ...j, ...extra } });
         return { ok: false, erro: String(j?.error?.error_user_msg || j?.error?.message || `HTTP ${resp.status}`) };
@@ -1121,8 +1230,8 @@ Deno.serve(async (req) => {
             const lido = await lerComprovante(String(corpo.url), corpo.pdf === true);
             return json({ ok: true, ligado: LER_COMPROVANTE, lido, conferencia: lido ? conferirComprovante(lido, corpo.aluno ?? { contribuicaoMensal: 180, mesesEmAtraso: ["julho/2026", "novembro/2026"] }) : null });
         }
-        if (corpo.acao === "criar_modelo") return json(await criarModelo(corpo.modelo === "pix" ? DEFINICAO_MODELO_PIX : corpo.modelo === "pix_carrinho" ? DEFINICAO_MODELO_PIX_CARRINHO : corpo.modelo === "convite" ? DEFINICAO_MODELO_CONVITE : corpo.modelo === "contribuicao_recebida" ? DEFINICAO_MODELO_CONTRIBUICAO_RECEBIDA : corpo.modelo === "aviso_dono" ? DEFINICAO_MODELO_AVISO_DONO : DEFINICAO_MODELO));
-        if (corpo.acao === "status_modelo") return json(await statusModelo(corpo.modelo === "pix" ? MODELO_PIX_EM_ABERTO : corpo.modelo === "pix_carrinho" ? MODELO_PIX_CARRINHO_EM_ABERTO : corpo.modelo === "convite" ? MODELO_CONVITE_PORTAL : corpo.modelo === "contribuicao_recebida" ? MODELO_CONTRIBUICAO_RECEBIDA : corpo.modelo === "aviso_dono" ? MODELO_AVISO_DONO : MODELO_PORTAL));
+        if (corpo.acao === "criar_modelo") return json(await criarModelo(corpo.modelo === "pix" ? DEFINICAO_MODELO_PIX : corpo.modelo === "pix_carrinho" ? DEFINICAO_MODELO_PIX_CARRINHO : corpo.modelo === "convite" ? DEFINICAO_MODELO_CONVITE : corpo.modelo === "contribuicao_recebida" ? DEFINICAO_MODELO_CONTRIBUICAO_RECEBIDA : corpo.modelo === "aviso_dono" ? DEFINICAO_MODELO_AVISO_DONO : corpo.modelo === "pix_escolha" ? DEFINICAO_MODELO_PIX_ESCOLHA : DEFINICAO_MODELO));
+        if (corpo.acao === "status_modelo") return json(await statusModelo(corpo.modelo === "pix" ? MODELO_PIX_EM_ABERTO : corpo.modelo === "pix_carrinho" ? MODELO_PIX_CARRINHO_EM_ABERTO : corpo.modelo === "convite" ? MODELO_CONVITE_PORTAL : corpo.modelo === "contribuicao_recebida" ? MODELO_CONTRIBUICAO_RECEBIDA : corpo.modelo === "aviso_dono" ? MODELO_AVISO_DONO : corpo.modelo === "pix_escolha" ? MODELO_PIX_ESCOLHA_MESES : MODELO_PORTAL));
         // Contribuição recebida (04/12/2026): o Portal pede o WhatsApp "recebemos X, ainda falta Y" logo após confirmar o pagamento.
         if (corpo.acao === "contribuicao_recebida") return json(await enviarContribuicaoRecebida(corpo));
         // Cron próprio do aviso de Pix (migracao_portal_aviso_pix.sql, a cada 5 min das 9h às 20h): o cron de sempre só

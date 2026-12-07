@@ -16,6 +16,9 @@ export const MODELO_CONVITE_PORTAL = "portal_aluno_convite";
 // Confirmação depois do pagamento (04/12/2026, caso Bia): "Recebemos novembro; ainda falta dezembro". O PORTAL pede o
 // envio ({acao:"contribuicao_recebida"} no portal-responder); sai só com o modelo aprovado. Criado à mão (criar_modelo).
 export const MODELO_CONTRIBUICAO_RECEBIDA = "portal_contribuicao_recebida";
+// Escolha dos meses do Pix (07/12/2026, decisão do dono): com mais de um mês em aberto, antes de gerar o Pix o robô
+// pergunta "Só o mais antigo" ou "Todos os abertos" (dois botões). Criado uma única vez pelo portal-responder.
+export const MODELO_PIX_ESCOLHA_MESES = "portal_pix_escolha_meses";
 
 /** DDD + 8 últimos dígitos: casa número com e sem o 9º dígito e com ou sem o 55. */
 export function chaveTelefone(t: string | null | undefined): string | null {
