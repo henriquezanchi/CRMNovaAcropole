@@ -12138,3 +12138,13 @@ nas contínuas (Jardim América 73, Rio Verde 30, Jataí 4, Goiânia II 19, Eldo
 Garavelo 9, Barra 9, Catalão 7 = 185/dia), `teto_total_campanhas = 200`; Setor Universitário fora (contínua desligada).
 `aplicarCotasContinuas()` limita cada escola ao `cota_max` e não redistribui a sobra. Os pendentes de 07/12 acima da
 cota foram cancelados. Revisar as cotas quando a receita (membros/matrículas) ou o preço real da Meta mudar.
+
+## PIN provisório dos diretores (07/12/2026)
+
+Links das escolas mostram todas as campanhas da escola (`migracao_painel_links_todas_campanhas.sql`, JÁ RODADA).
+PIN definido pelo administrador agora é provisório (`painel_resultados_links.pin_trocar`,
+`migracao_painel_pin_provisorio.sql`, JÁ RODADA; `painel_definir_pin` liga a flag). Entrando com ele, o painel
+(`painel-resultados`) abre uma sessão que NÃO libera dados nem ações (`sessaoProvisoria`) até o diretor criar o
+próprio PIN (ação `trocar_pin`: 6 números, sem repetido/sequência, diferente do provisório; derruba as outras
+sessões). Tela: botão "Criar meu PIN" (`trocarPin()`, `js/resultados.js`). PINs provisórios aleatórios gerados para
+os links 2-4 e 6-13; Goiânia II (5) e DMF Goiânia (14) mantiveram os PINs já em uso. Os PINs ficam só com o usuário.

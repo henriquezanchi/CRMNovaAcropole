@@ -103,7 +103,7 @@ Deno.serve(async (req) => {
 
     const hash = await hashChaveEscola(corpo.chave);
     const { data: link } = await supabaseAdmin.from("painel_resultados_links")
-        .select("id, rotulo, filiais, campanhas, somente_campanhas, expira_em, revogado_em, pin_hash, pin_tentativas, pin_bloqueado_ate").eq("chave_hash", hash).maybeSingle();
+        .select("id, rotulo, filiais, campanhas, somente_campanhas, expira_em, revogado_em, pin_hash, pin_tentativas, pin_bloqueado_ate, pin_trocar").eq("chave_hash", hash).maybeSingle();
     if (!link || link.revogado_em || new Date(link.expira_em) < new Date()) {
         return responder({ erro: "Este link expirou, foi revogado ou não é válido. Peça um novo acesso à equipe." }, 401);
     }
@@ -120,6 +120,10 @@ Deno.serve(async (req) => {
             .eq("token_hash", await sha256(corpo.sessao)).eq("link_id", link.id).maybeSingle();
         diretor = !!s && new Date(s.expira_em) > new Date();
     }
+    // PIN provisório (definido pelo administrador): a sessão só serve para o diretor criar o
+    // PIN dele. Até lá, nada de dados completos nem ações (07/12/2026).
+    const sessaoProvisoria = diretor && !!link.pin_trocar;
+    if (sessaoProvisoria) diretor = false;
 
     // ---- Entrar com o PIN ----
     if (acao === "pin") {
@@ -147,7 +151,27 @@ Deno.serve(async (req) => {
         await supabaseAdmin.from("painel_resultados_links").update({ pin_tentativas: 0 }).eq("id", link.id);
         await supabaseAdmin.from("painel_sessoes").delete().lt("expira_em", new Date().toISOString()); // limpeza
         await registrarLog(filialLog, "painel_diretor_entrou", autorDiretor, [], {});
-        return responder({ ok: true, sessao: token, expira_em: expira });
+        return responder({ ok: true, sessao: token, expira_em: expira, trocar_pin: !!link.pin_trocar });
+    }
+    // ---- Trocar o PIN (obrigatório no 1º acesso com o PIN provisório) ----
+    if (acao === "trocar_pin") {
+        if (!diretor && !sessaoProvisoria) return responder({ ok: false, erro: "Entre com o PIN atual primeiro.", precisa_pin: true }, 401);
+        const novo = String(corpo.novo_pin || "").replace(/\D/g, "");
+        if (novo.length !== 6) return responder({ ok: false, erro: "O PIN precisa ter exatamente 6 números." }, 400);
+        const seq = "0123456789012345", inv = "9876543210987654";
+        if (new Set(novo).size === 1 || seq.includes(novo) || inv.includes(novo)) {
+            return responder({ ok: false, erro: "PIN fácil demais (números repetidos ou em sequência). Escolha outro." }, 400);
+        }
+        const novoHash = await sha256(`${link.id}:${novo}`);
+        if (novoHash === link.pin_hash) return responder({ ok: false, erro: "Escolha um PIN diferente do provisório." }, 400);
+        const { error } = await supabaseAdmin.from("painel_resultados_links").update({
+            pin_hash: novoHash, pin_trocar: false, pin_definido_em: new Date().toISOString(), pin_tentativas: 0, pin_bloqueado_ate: null,
+        }).eq("id", link.id);
+        if (error) return responder({ ok: false, erro: "Não foi possível salvar o PIN agora." }, 503);
+        // Derruba as outras sessões (quem entrou com o PIN antigo); a deste aparelho continua.
+        await supabaseAdmin.from("painel_sessoes").delete().eq("link_id", link.id).neq("token_hash", await sha256(String(corpo.sessao)));
+        await registrarLog(filialLog, "painel_pin_trocado", autorDiretor, [], {});
+        return responder({ ok: true });
     }
     if (acao === "sair") {
         if (typeof corpo.sessao === "string") await supabaseAdmin.from("painel_sessoes").delete().eq("token_hash", await sha256(corpo.sessao));
@@ -335,7 +359,7 @@ Deno.serve(async (req) => {
         }
         return responder({
             rotulo: link.rotulo, dias, gerado_em: geradoEm, ulisses_em: ulissesEm, turmas_config: turmasConfig, escolas: somenteCampanhas ? null : escolasLinha.dados, campanhas: campanhasDados.filter(Boolean), siglas,
-            escola_unica: escolaUnica, diretor, pin_disponivel: !!link.pin_hash,
+            escola_unica: escolaUnica, diretor, pin_disponivel: !!link.pin_hash, trocar_pin: sessaoProvisoria,
             // "do Jardim América": abertura das mensagens que o diretor manda pelo próprio WhatsApp.
             preposicoes: Object.fromEntries((fs || []).filter((f: any) => f.nome_com_preposicao).map((f: any) => [f.nome, f.nome_com_preposicao])),
             escolas_ativas: diretor ? (fs || []).filter((f: any) => f.ativo && f.mercurio_unidade).map((f: any) => f.nome).sort() : [],

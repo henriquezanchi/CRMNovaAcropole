@@ -348,7 +348,11 @@
     if (!bar) { bar = el('div', { id: 'diretor-bar', classe: 'diretor-bar' }); document.querySelector('.topo-in > div').appendChild(bar); }
     bar.textContent = '';
     if (!dados.escola_unica && !dados.pin_disponivel && !dados.diretor) return;
-    if (dados.diretor) {
+    if (dados.trocar_pin) {
+      var criar = el('button', { type: 'button', classe: 'secundario', texto: 'Criar meu PIN' }); criar.addEventListener('click', trocarPin);
+      var sair0 = el('button', { type: 'button', classe: 'secundario', texto: 'Sair' }); sair0.addEventListener('click', sairDiretor);
+      bar.appendChild(el('span', { texto: 'Para ver os dados completos, crie o seu PIN (o recebido é provisório). ' })); bar.appendChild(criar); bar.appendChild(sair0);
+    } else if (dados.diretor) {
       var sair = el('button', { type: 'button', classe: 'secundario', texto: 'Sair' }); sair.addEventListener('click', sairDiretor);
       bar.appendChild(el('span', { texto: dados.escola_unica ? '🔓 Acesso do diretor ativo ' : '🔓 Dados completos liberados ' })); bar.appendChild(sair);
     } else if (dados.pin_disponivel) {
@@ -358,7 +362,17 @@
   }
   function entrarComPin() {
     var pin = prompt(dados.escola_unica ? 'PIN da escola (6 números):' : 'PIN de acesso (6 números):'); if (pin == null) return;
-    chamar({ acao: 'pin', pin: String(pin).replace(/\D/g, '') }).then(function (j) { guardarSessao(j.sessao, j.expira_em); carregar(); }).catch(function (e) { alert(e.message); });
+    chamar({ acao: 'pin', pin: String(pin).replace(/\D/g, '') }).then(function (j) { guardarSessao(j.sessao, j.expira_em); if (j.trocar_pin) trocarPin(); else carregar(); }).catch(function (e) { alert(e.message); });
+  }
+  // PIN provisório: o diretor cria o dele no primeiro acesso (07/12/2026).
+  function trocarPin() {
+    var novo = prompt('Primeiro acesso: crie o seu PIN (6 números, sem repetir nem sequência como 123456).'); if (novo == null) { carregar(); return; }
+    novo = String(novo).replace(/\D/g, '');
+    var conf = prompt('Digite o novo PIN de novo para confirmar:'); if (conf == null) { carregar(); return; }
+    if (String(conf).replace(/\D/g, '') !== novo) { alert('Os dois PINs não são iguais. Tente de novo.'); trocarPin(); return; }
+    chamar({ acao: 'trocar_pin', novo_pin: novo })
+      .then(function () { alert('PIN criado. Use este PIN nas próximas vezes.'); carregar(); })
+      .catch(function (e) { alert(e.message); trocarPin(); });
   }
   function sairDiretor() { chamar({ acao: 'sair' }).catch(function () {}).then(function () { limparSessao(); carregar(); }); }
 
