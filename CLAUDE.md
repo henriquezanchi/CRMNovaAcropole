@@ -12127,3 +12127,14 @@ teto total segura 1.000. `campanha-whatsapp`: `tetoTotalCampanhas()` limita o pl
 `teto_inicial` no ajuste seguinte). As 1.000 vão quase todas para as campanhas contínuas, divididas pela raiz do banco
 a convidar de cada escola (Jardim América ~252, Rio Verde ~152, Cidade Jardim ~122...). O Portal (`portal-disparo`)
 usa as vagas que sobram em cada portfólio. Planejamento de mensagens (`js/planejamento-mensagens.js`) respeita o teto total.
+
+## Cota máxima de convites por escola (07/12/2026)
+
+Substitui o teto de 1.000/dia (prejuízo: ~R$ 8.900/mês de Meta contra ~R$ 7.900 de receita). Pedido do dono: no
+máximo 40% da receita mensal da escola vai para a Meta (60% de folga). Conta: máximo/dia = receita/mês × 0,4 /
+(30 × 85% entregues × R$ 0,35 por modelo de marketing, estimativa a conferir na fatura). Receita = fixo (R$ 4,96 ×
+membros) + média das comissões de ago-nov. `migracao_campanhas_cota_max_escola.sql` (JÁ RODADA): `config.cota_max`
+nas contínuas (Jardim América 73, Rio Verde 30, Jataí 4, Goiânia II 19, Eldorado 12, Setor Oeste 12, Cidade Jardim 10,
+Garavelo 9, Barra 9, Catalão 7 = 185/dia), `teto_total_campanhas = 200`; Setor Universitário fora (contínua desligada).
+`aplicarCotasContinuas()` limita cada escola ao `cota_max` e não redistribui a sobra. Os pendentes de 07/12 acima da
+cota foram cancelados. Revisar as cotas quando a receita (membros/matrículas) ou o preço real da Meta mudar.

@@ -558,6 +558,12 @@ async function aplicarCotasContinuas(continuas: any[], disponivelBruto: number) 
     for (const p of partes) { p.c.cota_diaria = Math.floor(p.ideal); distribuido += p.c.cota_diaria; }
     let sobra = disponivel - distribuido;
     for (const p of [...partes].sort((a, b) => (b.ideal % 1) - (a.ideal % 1))) { if (sobra <= 0) break; p.c.cota_diaria++; sobra--; }
+    // Cota máxima por escola (07/12/2026, pedido do dono: no máximo 40% da receita da escola vai para a Meta).
+    // O que passa do máximo não é redistribuído: sobra de propósito.
+    for (const p of partes) {
+        const max = Number(p.c.config?.cota_max);
+        if (Number.isFinite(max) && max >= 0 && p.c.config?.cota_max != null) p.c.cota_diaria = Math.min(p.c.cota_diaria, Math.floor(max));
+    }
     for (const p of partes) {
         resumo[p.c.slug] = p.c.cota_diaria;
         await supabaseAdmin.from("campanhas_whatsapp").update({ cota_diaria: p.c.cota_diaria }).eq("id", p.c.id);
