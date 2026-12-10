@@ -19,6 +19,9 @@ export const MODELO_CONTRIBUICAO_RECEBIDA = "portal_contribuicao_recebida";
 // Escolha dos meses do Pix (07/12/2026, decisão do dono): com mais de um mês em aberto, antes de gerar o Pix o robô
 // pergunta "Só o mais antigo" ou "Todos os abertos" (dois botões). Criado uma única vez pelo portal-responder.
 export const MODELO_PIX_ESCOLHA_MESES = "portal_pix_escolha_meses";
+// Último dia do desconto de pontualidade (10/12/2026, dono: "crie"): UTILITY, mesmos botões do aviso. Enviado pelo
+// portal-disparo (modelo "ultimo_dia"); criado à mão ({acao:"criar_modelo", modelo:"ultimo_dia"} no portal-responder).
+export const MODELO_ULTIMO_DIA_DESCONTO = "portal_ultimo_dia_desconto";
 
 /** DDD + 8 últimos dígitos: casa número com e sem o 9º dígito e com ou sem o 55. */
 export function chaveTelefone(t: string | null | undefined): string | null {

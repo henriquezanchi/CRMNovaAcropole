@@ -17,7 +17,8 @@
 //   - {acao:"simular", telefone? | admin:true, texto? | botao?, pix?, aluno?, ficha?, enviar_admin?}: monta a resposta sem
 //     gravar nada; com enviar_admin=true manda o resultado SÓ para o WhatsApp do administrador (teste).
 //   - {acao:"criar_modelo"}: envia à Meta o modelo portal_contribuicao_disponivel (UTILITY, pt_BR, 3 botões).
-//   - {acao:"status_modelo", modelo?:"pix"|"pix_carrinho"|"convite"|"contribuicao_recebida"}: situação do modelo na Meta.
+//   - {acao:"status_modelo", modelo?:"pix"|"pix_carrinho"|"convite"|"contribuicao_recebida"|"ultimo_dia", registrar?}: situação do
+//     modelo na Meta (registrar=true grava a resposta em log_atividade, acao modelo_whatsapp_status).
 //
 // Aviso de Pix em aberto (02/12/2026, autorizado pelo dono; modelo portal_pix_em_aberto, UTILITY, pt_BR):
 //   - Disparo: {acao:"aviso_pix"} pelo cron próprio (migracao_portal_aviso_pix.sql, a cada 5 min das 9h às 20h) e
@@ -73,7 +74,7 @@ import { chamarClaude } from "../_shared/anthropic.ts";
 import { montarHistoricoWpp } from "../_shared/historico-wpp.ts";
 // Detecção compartilhada (campanha) + a saudação "Você iniciou uma conversa com..." tratada em ehSaudacaoAutomaticaPortal.
 import { ehRespostaAutomatica } from "../_shared/resposta-automatica.ts";
-import { chamarPortal, chaveTelefone, contatoDoPortal, MODELO_CONTRIBUICAO_RECEBIDA, MODELO_CONVITE_PORTAL, MODELO_PIX_CARRINHO_EM_ABERTO, MODELO_PIX_EM_ABERTO, MODELO_PIX_ESCOLHA_MESES, MODELO_PORTAL, NOME_ROBO_PORTAL } from "../_shared/portal.ts";
+import { chamarPortal, chaveTelefone, contatoDoPortal, MODELO_CONTRIBUICAO_RECEBIDA, MODELO_CONVITE_PORTAL, MODELO_PIX_CARRINHO_EM_ABERTO, MODELO_PIX_EM_ABERTO, MODELO_PIX_ESCOLHA_MESES, MODELO_PORTAL, MODELO_ULTIMO_DIA_DESCONTO, NOME_ROBO_PORTAL } from "../_shared/portal.ts";
 import { NOME_TABELA_LEADS, NOME_TABELA_MENSAGENS } from "../_shared/supabaseAdmin.ts";
 import { temTagNaoContatar } from "../_shared/preferencia-contato.ts";
 import { GRAPH_VERSION, PHONE_ID_PADRAO, TOKEN_PADRAO } from "../_shared/whatsapp-numeros.ts";
@@ -964,6 +965,29 @@ const DEFINICAO_MODELO_PIX_ESCOLHA = {
     ],
 };
 
+// Último dia do desconto (10/12/2026, dono: "crie"). UTILITY; mesmos botões e ordem do aviso (respostas rápidas
+// juntas, link por último). {{2}} = mês corrente, {{3}} = escola. Criado à mão: {acao:"criar_modelo", modelo:"ultimo_dia"}.
+const DEFINICAO_MODELO_ULTIMO_DIA = {
+    name: MODELO_ULTIMO_DIA_DESCONTO,
+    language: "pt_BR",
+    category: "UTILITY",
+    components: [
+        {
+            type: "BODY",
+            text: "Olá, {{1}}! Hoje é o último dia para pagar a sua contribuição de {{2}} na Nova Acrópole {{3}} com o desconto de pontualidade. Se já pagou, pode desconsiderar.",
+            example: { body_text: [["Maria", "dezembro", "Jardim América"]] },
+        },
+        {
+            type: "BUTTONS",
+            buttons: [
+                { type: "QUICK_REPLY", text: "Receber código Pix" },
+                { type: "QUICK_REPLY", text: "Falar com atendente" },
+                { type: "URL", text: "Pagar pelo Portal", url: "https://aluno.acropolebrasil.com.br/pagar" },
+            ],
+        },
+    ],
+};
+
 // Modelos criados uma única vez na rodada do cron: definição, o que dizer ao administrador e o apelido de criar_modelo.
 const MODELOS_AUTOMATICOS = [
     { definicao: DEFINICAO_MODELO_PIX, rotulo: "aviso de Pix em aberto", apelido: "pix", prefixo: "" },
@@ -1230,8 +1254,12 @@ Deno.serve(async (req) => {
             const lido = await lerComprovante(String(corpo.url), corpo.pdf === true);
             return json({ ok: true, ligado: LER_COMPROVANTE, lido, conferencia: lido ? conferirComprovante(lido, corpo.aluno ?? { contribuicaoMensal: 180, mesesEmAtraso: ["julho/2026", "novembro/2026"] }) : null });
         }
-        if (corpo.acao === "criar_modelo") return json(await criarModelo(corpo.modelo === "pix" ? DEFINICAO_MODELO_PIX : corpo.modelo === "pix_carrinho" ? DEFINICAO_MODELO_PIX_CARRINHO : corpo.modelo === "convite" ? DEFINICAO_MODELO_CONVITE : corpo.modelo === "contribuicao_recebida" ? DEFINICAO_MODELO_CONTRIBUICAO_RECEBIDA : corpo.modelo === "aviso_dono" ? DEFINICAO_MODELO_AVISO_DONO : corpo.modelo === "pix_escolha" ? DEFINICAO_MODELO_PIX_ESCOLHA : DEFINICAO_MODELO));
-        if (corpo.acao === "status_modelo") return json(await statusModelo(corpo.modelo === "pix" ? MODELO_PIX_EM_ABERTO : corpo.modelo === "pix_carrinho" ? MODELO_PIX_CARRINHO_EM_ABERTO : corpo.modelo === "convite" ? MODELO_CONVITE_PORTAL : corpo.modelo === "contribuicao_recebida" ? MODELO_CONTRIBUICAO_RECEBIDA : corpo.modelo === "aviso_dono" ? MODELO_AVISO_DONO : corpo.modelo === "pix_escolha" ? MODELO_PIX_ESCOLHA_MESES : MODELO_PORTAL));
+        if (corpo.acao === "criar_modelo") return json(await criarModelo(corpo.modelo === "pix" ? DEFINICAO_MODELO_PIX : corpo.modelo === "pix_carrinho" ? DEFINICAO_MODELO_PIX_CARRINHO : corpo.modelo === "convite" ? DEFINICAO_MODELO_CONVITE : corpo.modelo === "contribuicao_recebida" ? DEFINICAO_MODELO_CONTRIBUICAO_RECEBIDA : corpo.modelo === "aviso_dono" ? DEFINICAO_MODELO_AVISO_DONO : corpo.modelo === "pix_escolha" ? DEFINICAO_MODELO_PIX_ESCOLHA : corpo.modelo === "ultimo_dia" ? DEFINICAO_MODELO_ULTIMO_DIA : DEFINICAO_MODELO));
+        if (corpo.acao === "status_modelo") return json(await statusModelo(corpo.modelo === "pix" ? MODELO_PIX_EM_ABERTO : corpo.modelo === "pix_carrinho" ? MODELO_PIX_CARRINHO_EM_ABERTO : corpo.modelo === "convite" ? MODELO_CONVITE_PORTAL : corpo.modelo === "contribuicao_recebida" ? MODELO_CONTRIBUICAO_RECEBIDA : corpo.modelo === "aviso_dono" ? MODELO_AVISO_DONO : corpo.modelo === "pix_escolha" ? MODELO_PIX_ESCOLHA_MESES : corpo.modelo === "ultimo_dia" ? MODELO_ULTIMO_DIA_DESCONTO : MODELO_PORTAL).then(async (r) => {
+            // registrar=true grava a resposta em log_atividade (quem chama pelo banco, sem ler a resposta, consulta ali).
+            if (corpo.registrar === true) await supabaseAdmin.from("log_atividade").insert({ filial: "GLOBAL", acao: "modelo_whatsapp_status", autor: "portal-responder", pessoa_ids: [], detalhes: { modelo: corpo.modelo ?? null, resposta: r } }).then(() => {}, () => {});
+            return r;
+        }));
         // Contribuição recebida (04/12/2026): o Portal pede o WhatsApp "recebemos X, ainda falta Y" logo após confirmar o pagamento.
         if (corpo.acao === "contribuicao_recebida") return json(await enviarContribuicaoRecebida(corpo));
         // Cron próprio do aviso de Pix (migracao_portal_aviso_pix.sql, a cada 5 min das 9h às 20h): o cron de sempre só

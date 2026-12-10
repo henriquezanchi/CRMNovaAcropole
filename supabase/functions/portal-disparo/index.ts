@@ -43,11 +43,15 @@
 // /api/crm/destinatarios?tipo=convite (só membros, sem filtros de contribuição, sem quem já entrou no Portal) e o
 // "mes" do item é "convite": o índice único (chave, mes) impede mandar o convite duas vezes para o mesmo telefone.
 //
+// Lembrete do último dia do desconto (10/12/2026, dono: "crie"): modelo "ultimo_dia" (portal_ultimo_dia_desconto, UTILITY,
+// mesmos botões do aviso). Usa a lista do aviso; só o mês corrente entra (mês atrasado não tem desconto); o "mes" do item
+// leva o prefixo "ultimo_dia:", então quem já recebeu o aviso do mês pode receber este lembrete, uma vez só. Escolas sem
+// desconto hoje e quem não tem desconto (HD, rubrica 318) são retirados ANTES do iniciar (conferência no Portal).
 // Acesso: token interno (x-funil-token: cron/SQL) ou administrador do CRM com a senha (usuario + senhaHash, como
 // whatsapp-modelos). Deploy: npx supabase functions deploy portal-disparo --no-verify-jwt --yes
 import { corsHeaders, handleCors } from "../_shared/cors.ts";
 import { supabaseAdmin, NOME_TABELA_LEADS, NOME_TABELA_MENSAGENS } from "../_shared/supabaseAdmin.ts";
-import { chamarPortal, chaveTelefone, MODELO_CONVITE_PORTAL, MODELO_PORTAL } from "../_shared/portal.ts";
+import { chamarPortal, chaveTelefone, MODELO_CONVITE_PORTAL, MODELO_PORTAL, MODELO_ULTIMO_DIA_DESCONTO } from "../_shared/portal.ts";
 import { GRAPH_VERSION, PHONE_ID_PADRAO, TOKEN_PADRAO } from "../_shared/whatsapp-numeros.ts";
 import { temTagNaoContatar } from "../_shared/preferencia-contato.ts";
 import { montarNumeroE164 } from "../_shared/telefone.ts";
@@ -79,12 +83,29 @@ function textoDoConvite(nome: string, escola: string) {
     return `Olá, ${nome}! A Nova Acrópole ${escola} agora tem o Portal do Aluno: sua contribuição, a agenda e os eventos da escola, tudo pelo celular. É só entrar com a sua conta Nova Acrópole.`;
 }
 
-/** "aviso" (padrão) ou "convite", vindo da tela ("modelo") ou do disparo gravado (nome do modelo na Meta). */
-type TipoModelo = "aviso" | "convite";
-const tipoDoPedido = (v: unknown): TipoModelo => v === "convite" || v === MODELO_CONVITE_PORTAL ? "convite" : "aviso";
-const nomeDoModelo = (t: TipoModelo) => t === "convite" ? MODELO_CONVITE_PORTAL : MODELO_PORTAL;
-const textoDoItem = (t: TipoModelo, nome: string, mes: string, escola: string) => t === "convite" ? textoDoConvite(nome, escola) : textoDoModelo(nome, mes, escola);
-const parametrosDoItem = (t: TipoModelo, nome: string, mes: string, escola: string) => t === "convite" ? [nome, escola] : [nome, mes, escola];
+/** Corpo do portal_ultimo_dia_desconto (igual a DEFINICAO_MODELO_ULTIMO_DIA do portal-responder). */
+function textoDoUltimoDia(nome: string, mes: string, escola: string) {
+    return `Olá, ${nome}! Hoje é o último dia para pagar a sua contribuição de ${mes} na Nova Acrópole ${escola} com o desconto de pontualidade. Se já pagou, pode desconsiderar.`;
+}
+
+/** "aviso" (padrão), "convite" ou "ultimo_dia", vindo da tela ("modelo") ou do disparo gravado (nome do modelo na Meta). */
+type TipoModelo = "aviso" | "convite" | "ultimo_dia";
+const tipoDoPedido = (v: unknown): TipoModelo => v === "convite" || v === MODELO_CONVITE_PORTAL ? "convite"
+    : v === "ultimo_dia" || v === MODELO_ULTIMO_DIA_DESCONTO ? "ultimo_dia" : "aviso";
+const nomeDoModelo = (t: TipoModelo) => t === "convite" ? MODELO_CONVITE_PORTAL : t === "ultimo_dia" ? MODELO_ULTIMO_DIA_DESCONTO : MODELO_PORTAL;
+// Último dia do desconto (10/12/2026, dono: "crie"): o "mes" do item leva o prefixo, para o índice único (chave, mes) e a
+// trava de repetição valerem só entre lembretes do último dia (quem recebeu o aviso do mês pode receber o lembrete, uma vez).
+const PREFIXO_ULTIMO_DIA = "ultimo_dia:";
+const mesVisivel = (mes: string) => mes.startsWith(PREFIXO_ULTIMO_DIA) ? mes.slice(PREFIXO_ULTIMO_DIA.length) : mes;
+const textoDoItem = (t: TipoModelo, nome: string, mes: string, escola: string) => t === "convite" ? textoDoConvite(nome, escola)
+    : t === "ultimo_dia" ? textoDoUltimoDia(nome, mesVisivel(mes), escola) : textoDoModelo(nome, mes, escola);
+const parametrosDoItem = (t: TipoModelo, nome: string, mes: string, escola: string) => t === "convite" ? [nome, escola] : [nome, mesVisivel(mes), escola];
+/** Mês corrente no fuso de Brasília, no formato do Portal ("dezembro/2026"). */
+function mesCorrente(): string {
+    const nomes = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+    const hoje = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
+    return `${nomes[Number(hoje.slice(5, 7)) - 1]}/${hoje.slice(0, 4)}`;
+}
 
 function horaBrasilia(d = new Date()): number {
     return Number(new Intl.DateTimeFormat("en-GB", { timeZone: "America/Sao_Paulo", hour: "2-digit", hourCycle: "h23" }).format(d));
@@ -217,7 +238,10 @@ async function preparar(corpo: any, autor: string) {
     const lista: any[] = Array.isArray(r.destinatarios) ? r.destinatarios : [];
     // Portal sem o modo convite (versão antiga no ar) devolveria a lista do aviso, com o mês: não deixa misturar.
     if (tipo === "convite" && lista.some((d) => d.mes !== MES_CONVITE)) return { ok: false, erro: "O Portal no ar ainda não tem a lista do convite (falta publicar a versão nova do Portal)." };
-    const jaRecebeuTexto = tipo === "convite" ? "já recebeu o convite" : "já recebeu o aviso deste mês";
+    const jaRecebeuTexto = tipo === "convite" ? "já recebeu o convite" : tipo === "ultimo_dia" ? "já recebeu o lembrete do último dia" : "já recebeu o aviso deste mês";
+    // Último dia: o "mes" gravado leva o prefixo; só o mês corrente tem desconto (mês atrasado fica de fora).
+    if (tipo === "ultimo_dia") for (const d of lista) d.mesOriginal = d.mes, d.mes = PREFIXO_ULTIMO_DIA + d.mes;
+    const atual = mesCorrente();
 
     // Quem já recebeu o aviso do mesmo mês em outro disparo entra como pulado.
     const jaRecebeu = new Set<string>();
@@ -238,10 +262,11 @@ async function preparar(corpo: any, autor: string) {
     const itens = lista.map((d) => {
         const repetido = jaRecebeu.has(`${d.chave}|${d.mes}`);
         const saiu = pediuParaSair.has(d.chave);
+        const atrasado = tipo === "ultimo_dia" && d.mesOriginal !== atual;
         return {
             disparo_id: disparo.id, chave: d.chave, telefone: d.telefone, nome: d.primeiroNome, mes: d.mes, filial: d.filial,
-            filial_nome: d.filialNome, matricula: d.matricula, status: repetido || saiu ? "pulado" : "fila",
-            erro: saiu ? "pediu para não receber mensagens" : repetido ? jaRecebeuTexto : null,
+            filial_nome: d.filialNome, matricula: d.matricula, status: repetido || saiu || atrasado ? "pulado" : "fila",
+            erro: saiu ? "pediu para não receber mensagens" : repetido ? jaRecebeuTexto : atrasado ? "mês atrasado: sem desconto" : null,
         };
     });
     for (let i = 0; i < itens.length; i += 500) {
@@ -529,7 +554,7 @@ async function trabalharDisparo(d: any, simular: boolean) {
             const { data: reservado, error: erroReserva } = await supabaseAdmin.from("portal_disparo_itens").update({ status: "enviando" })
                 .eq("id", it.id).eq("status", "fila").select("id").maybeSingle();
             if (erroReserva) {
-                await supabaseAdmin.from("portal_disparo_itens").update({ status: "pulado", erro: tipo === "convite" ? "já recebeu o convite" : "já recebeu o aviso deste mês" }).eq("id", it.id);
+                await supabaseAdmin.from("portal_disparo_itens").update({ status: "pulado", erro: tipo === "convite" ? "já recebeu o convite" : tipo === "ultimo_dia" ? "já recebeu o lembrete do último dia" : "já recebeu o aviso deste mês" }).eq("id", it.id);
                 pulados++; continue;
             }
             if (!reservado) continue;
