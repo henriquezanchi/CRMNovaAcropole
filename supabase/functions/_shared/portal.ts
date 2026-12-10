@@ -38,12 +38,28 @@ export async function contatoDoPortal(chave: string | null): Promise<{ chave: st
     return data ?? null;
 }
 
+/** Matrícula de quem recebeu o último aviso do Portal neste telefone; senão, a do contato do Portal. */
+export async function matriculaDoTelefone(telefone: string): Promise<string | null> {
+    const chave = chaveTelefone(telefone);
+    if (!chave) return null;
+    const { data: item } = await supabaseAdmin.from("portal_disparo_itens").select("matricula, enviado_em")
+        .eq("chave", chave).not("matricula", "is", null).not("enviado_em", "is", null).order("enviado_em", { ascending: false }).limit(1).maybeSingle();
+    if (item?.matricula) return String(item.matricula);
+    return (await contatoDoPortal(chave))?.matricula ?? null;
+}
+
 /** Chama uma rota /api/crm/* do Portal. Erro de rede ou HTTP vira { erro }. */
 // `timeoutMs` (padrão 45 s): /api/crm/ficha entra no Mercúrio por robô e pode levar ~90 s (05/12/2026).
 export async function chamarPortal(caminho: string, corpo?: unknown, timeoutMs = 45_000): Promise<any> {
     const base = (Deno.env.get("PORTAL_URL") || "https://portal-na-one.vercel.app").replace(/\/+$/, "");
     const token = Deno.env.get("PORTAL_CRM_TOKEN") || "";
     if (!token) return { erro: "PORTAL_CRM_TOKEN não configurado" };
+    // Telefone com mais de uma pessoa (casal, família; 10/12/2026, caso Patricia/GAR): manda junto a matrícula de quem
+    // recebeu o último aviso naquele número (ou a do contato do Portal). O Portal só usa quando o telefone é ambíguo.
+    if (corpo && typeof corpo === "object" && (corpo as any).telefone && !(corpo as any).matricula) {
+        const matricula = await matriculaDoTelefone(String((corpo as any).telefone)).catch(() => null);
+        if (matricula) corpo = { ...(corpo as object), matricula };
+    }
     try {
         const r = await fetch(`${base}${caminho}`, {
             method: corpo === undefined ? "GET" : "POST",

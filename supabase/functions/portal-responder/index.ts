@@ -102,6 +102,12 @@ const TEXTO_NAO_VOU_PAGAR = "Pronto, cancelado! Quando quiser pagar, é só pedi
 const TEXTO_JA_PAGOU = "Ah, entendi! Isso acontece porque, quando o pagamento é feito direto para a escola, leva um tempo até o voluntário reconhecer e incluir no sistema. Muitas vezes é até mesmo necessário que você envie o comprovante para a escola. Mas não se preocupe: se foi pago, já já será incluído no sistema! 🙏\n\nNo próximo mês, recomendo fazer o pagamento direto no Portal, que já reconhece e registra o pagamento imediatamente, de forma automatizada, e permite que você consulte sua situação em tempo real! Além disso, o Portal conta com diversas outras funcionalidades que valem a pena conhecer. Não deixe de acessar e conferir: https://aluno.acropolebrasil.com.br/portal";
 const MENSAGENS_JA_PAGOU = [TEXTO_JA_PAGOU];
 const TEXTO_COMPROVANTE_RECEBIDO = "Recebi o comprovante, muito obrigado! Vou passar para a equipe conferir e atualizar o sistema. Pode ter sido alguma falha no lançamento, então a equipe já corrige e te avisa por aqui. 🙏";
+// "Falar com atendente" (dono, 10/12/2026: "o atendimento estava todo travado, pq muita gente pediu atendente"): antes de
+// chamar a equipe, o robô pede para a pessoa contar o que aconteceu e tenta resolver. Se ela insistir (tocar de novo ou
+// pedir uma pessoa depois disso), aí sim vai para o atendente.
+const TEXTO_PEDE_DESCRICAO = "Claro! Para te ajudar mais rápido, me conta em poucas palavras o que aconteceu ou qual é a sua dúvida? Se eu não conseguir resolver por aqui, chamo alguém da equipe. 🙂";
+// Pix desligado na escola (dono, 10/12/2026, caso Sidclay/APS): não é caso de atendente.
+const TEXTO_PIX_NAO_LIBERADO = "O pagamento por Pix pelo Portal está passando por um ajuste na sua escola e volta em breve. Assim que estiver liberado, é só pedir o código por aqui de novo. Se preferir, pode pagar direto na escola, como de costume. 🙏";
 const TEXTO_NAO_ENCONTRADO = "Olá! Não encontrei seu cadastro no Portal do Aluno por este número de WhatsApp. Vou chamar alguém da equipe para te ajudar por aqui, tudo bem? Um atendente vai te responder em breve. 🙏";
 
 function json(body: unknown, status = 200) {
@@ -335,6 +341,9 @@ async function planoPix(telefone: string, pixSimulado?: any, meses?: "todos"): P
         // Erro técnico (do Asaas, da Cora, HTTP) nunca vai ao aluno (dono, 10/12/2026: caso Aracelle/APS, "Asaas API
         // /payments -> HTTP 400 ... Split desabilitado" chegou no WhatsApp). Só o texto feito para o aluno passa.
         const erro = String(p.erro);
+        if (/n[aã]o est[aá] liberado|n[aã]o liberad[oa]|desligad[oa]|indispon[ií]vel nesta (filial|escola)/i.test(erro)) {
+            return { acao: "responder", mensagens: [TEXTO_PIX_NAO_LIBERADO], status: "pix_nao_liberado", motivo: "Pix não liberado: " + erro, detalhe: p };
+        }
         const tecnico = /API|HTTP|->|invalid_|Integra|Split|token|timeout|ECONN|fetch|\b[45]\d\d\b/i.test(erro);
         const texto = tecnico ? "Não consegui gerar o Pix agora." : `Não consegui gerar o Pix agora: ${erro.slice(0, 200)}`;
         return { acao: "atendente", mensagens: [`${texto}\nUm atendente vai te responder aqui em breve. 🙏`], motivo: "Pix não gerado: " + erro, status: "pix_erro", detalhe: p };
@@ -463,7 +472,8 @@ QUANDO USAR CADA AÇÃO (campo "acao")
 - "pix": a pessoa quer pagar agora, pede o Pix, o código, o "copia e cola" ou o QR code. Deixe "resposta" vazia: o sistema manda o Pix certo, gerado pelo Portal.
 - "ja_pagou": diz SIMPLESMENTE que já pagou (na escola, por outro meio ou pelo Portal), sem questionar mês nem valor, ou diz que mandou/vai mandar o comprovante. Deixe "resposta" vazia: o sistema explica o prazo do voluntário e recomenda o Portal. Nunca chame atendente só por isso. Se a pessoa QUESTIONA (um mês específico, "pago adiantado", "não consta?", "tem algo errado", "não sabia que estava em aberto"), use "nenhuma" e siga QUANDO A PESSOA NÃO RECONHECE O ATRASO.
 - "afastado": diz que está afastada, trancou, saiu, desistiu, não frequenta mais ou não é mais membro (sem reclamar). Deixe "resposta" vazia: o sistema responde "Ah, compreendo! Tudo bem, vamos informar à secretaria de economia. Esperamos tê-la de volta conosco em breve." Nunca chame atendente só por isso.
-- "atendente": pede para falar com uma pessoa; está chateada ou reclama mesmo depois da explicação; diz que pagou duas vezes; insiste que o valor está errado depois de ver os meses; pede desconto, isenção, negociação, mudança de valor ou de data; diz que o cadastro está errado (nome, escola, e-mail, telefone de outra pessoa); continua sem conseguir entrar depois da orientação acima; dúvida sobre aulas, eventos, matrícula ou outro assunto fora do Portal. Deixe "resposta" vazia: o sistema avisa que um atendente vai responder.
+- "perguntar_assunto": pede para falar com uma pessoa/atendente/alguém da equipe SEM dizer o assunto (ex.: "quero falar com alguém", "atendente", "tem alguém aí?"). Deixe "resposta" vazia: o sistema pergunta o que aconteceu e, se ela insistir, chama o atendente.
+- "atendente": a pessoa já explicou o assunto e ele precisa de uma pessoa: está chateada ou reclama mesmo depois da explicação; diz que pagou duas vezes; insiste que o valor está errado depois de ver os meses; pede desconto, isenção, negociação, mudança de valor ou de data; diz que o cadastro está errado (nome, escola, e-mail, telefone de outra pessoa); continua sem conseguir entrar depois da orientação acima; dúvida sobre aulas, eventos, matrícula ou outro assunto fora do Portal. Deixe "resposta" vazia: o sistema avisa que um atendente vai responder.
 - "nenhuma": você mesmo responde, dentro das regras. Cabe aqui, sem chamar atendente:
   • situação da contribuição, meses sem pagamento localizado, pendências e próximo mês para pagar (só com os valores de DADOS DO ALUNO, no tom da POSTURA);
   • como pagar (pelo Portal, no link de pagamento, ou com o código Pix por aqui) e que a confirmação aparece no Portal;
@@ -487,8 +497,19 @@ Ela recebeu o aviso de um mês antigo e diz que pagou, que paga adiantado, que "
 Exemplo: "Imagino que tenha pago direto para a escola; às vezes o voluntário leva um tempo para incluir, ou houve falha no lançamento. Aqui, cada pagamento abate o mês mais antigo em aberto, e ainda não localizamos julho/2026 (R$ 180,00) nem agosto/2026 (R$ 180,00). Se puder, me envia os comprovantes desses meses por aqui, que a equipe confere e corrige. Dezembro está dentro do prazo, viu? 😊"
 Outras respostas do Henrique que valem como padrão: "para onde vai o Pix" = por enquanto cai na conta centralizadora do Portal (Barra do Garças) e é repassado à escola da pessoa, até as contas da escola serem ligadas; "o link do Asaas por e-mail continua?" = continua por enquanto, e dá para pagar pelo canal que preferir, mas pelo Portal o pagamento é reconhecido na hora e a pessoa deixa de receber avisos.
 
+RESPOSTAS PRONTAS DO DONO (use em "nenhuma", adaptando só o começo; nunca chame atendente para estes casos)
+- "No comprovante aparece Barra do Garças" / "o Pix foi para Barra do Garças, está certo?" / "Nova Acrópole Barra do Garças": "Sim, por enquanto a escola de Barra do Garças está centralizando as atividades no Portal, mas não se preocupe, está tudo correto. Tão logo a sua unidade consiga realizar a parte burocrática, irá aparecer o nome correto. 🙏" (texto do dono; use assim) Se ela também disser que pagou, complete que a confirmação aparece no Portal.
+- "Paguei pelo Portal e ainda aparece em aberto": peça para atualizar a página do Portal; se continuar em aberto, peça o comprovante por aqui para a equipe conferir.
+- "Paguei duas vezes" / "paguei em dobro": acolha, peça o comprovante dos dois pagamentos por aqui e diga que a equipe confere. Nunca prometa devolução nem crédito. Se ela já mandou os comprovantes, "atendente".
+- "O Pix não funcionou" / "código inválido" / "venceu": ofereça um código novo (ação "pix").
+- "Não recebo mais aula / tranquei / saí": ação "afastado".
+- "Como entro no Portal?": link do Portal e o botão "Entrar com a conta Nova Acrópole" (regras de acesso acima).
+- "Quem é você?" / "isso é golpe?": é o atendimento automático do Portal do Aluno da Nova Acrópole; quem preferir pode pagar direto na escola.
+- Mensagem respondendo a um convite de evento, campanha ou assunto antigo da escola (ex.: "Sim" a um convite para o Dia Mundial da Filosofia): diga que vai passar para a equipe da escola, e use "atendente" com o motivo claro (ex.: "respondeu sim ao convite do Dia Mundial da Filosofia").
+- Uma pergunta só por mensagem: se a pessoa escreveu várias coisas, responda a todas de forma curta.
+
 SAÍDA: só um JSON, sem texto fora dele:
-{"acao": "nenhuma" | "pix" | "atendente" | "ja_pagou", "resposta": "texto para o aluno (vazio se acao for pix ou atendente)", "motivo": "curto, para a equipe"}`;
+{"acao": "nenhuma" | "pix" | "atendente" | "perguntar_assunto" | "ja_pagou" | "afastado", "resposta": "texto para o aluno (vazio se acao for pix ou atendente)", "motivo": "curto, para a equipe"}`;
 }
 
 /** Meses em aberto (atrasados + próximo a pagar) com valor e total (dono, 05/12/2026: responder nesse formato). */
@@ -553,7 +574,7 @@ function motivoBloqueio(resposta: string, aluno: any): string | null {
 }
 
 /** Claude decide e redige. Erro do Claude = atendente (melhor uma pessoa do que silêncio). */
-async function planoClaude(telefone: string, conversa: string, alunoSimulado?: any, pixSimulado?: any, fichaSimulada?: any, abertosSimulado?: any): Promise<Plano> {
+async function planoClaude(telefone: string, conversa: string, alunoSimulado?: any, pixSimulado?: any, fichaSimulada?: any, abertosSimulado?: any, jaPediu = false): Promise<Plano> {
     const aluno = alunoSimulado ?? await chamarPortal("/api/crm/aluno", { telefone });
     if (aluno?.erro) return { acao: "atendente", mensagens: [], motivo: "Portal indisponível: " + aluno.erro, status: "portal_erro", detalhe: aluno };
     if (aluno?.encontrado === false) return { acao: "atendente", mensagens: [TEXTO_NAO_ENCONTRADO], motivo: "aluno não encontrado no Portal pelo telefone", status: "nao_encontrado" };
@@ -572,6 +593,10 @@ async function planoClaude(telefone: string, conversa: string, alunoSimulado?: a
     }
     const acao = String(d.acao || "").toLowerCase();
     if (acao === "pix") { const p = await planoEscolhaMeses(telefone, chaveTelefone(telefone), abertosSimulado, pixSimulado); return { ...p, detalhe: { ia: d, ...(p.detalhe as any ?? {}) } }; }
+    // Pedido de pessoa sem dizer o assunto: pergunta antes (uma vez), como no botão.
+    if (acao === "perguntar_assunto") return jaPediu
+        ? { acao: "atendente", mensagens: [], motivo: "pediu uma pessoa de novo depois de o robô perguntar o assunto", status: "ia_atendente", detalhe: { ia: d } }
+        : { acao: "responder", mensagens: [TEXTO_PEDE_DESCRICAO], status: "pediu_descricao", detalhe: { ia: d } };
     if (acao === "atendente") return { acao: "atendente", mensagens: [], motivo: String(d.motivo || "a IA pediu atendente").slice(0, 300), status: "ia_atendente", detalhe: { ia: d } };
     // Afastado/trancou/saiu (dono, 05/12/2026, caso Hannah/BSB): resposta fixa, sem atendente; vai sozinho para a gaveta.
     if (acao === "afastado") return { acao: "responder", mensagens: [TEXTO_AFASTADO], status: "ia_afastado", detalhe: { ia: d } };
@@ -581,6 +606,16 @@ async function planoClaude(telefone: string, conversa: string, alunoSimulado?: a
     const bloqueio = motivoBloqueio(resposta, aluno);
     if (bloqueio) return { acao: "atendente", mensagens: [], motivo: `Resposta automática bloqueada (${bloqueio})`, status: "bloqueada: " + bloqueio, detalhe: { ia: d } };
     return { acao: "responder", mensagens: [resposta], status: "respondida", detalhe: { ia: d, aluno: { filial: aluno?.filial, mesesEmAtraso: aluno?.mesesEmAtraso } } };
+}
+
+/** O robô já pediu (nas últimas 24 h) para a pessoa descrever o problema? */
+function jaPediuDescricao(msgs: any[]): boolean {
+    return msgs.some((m: any) => m.direcao === "saida" && String(m.corpo_texto || "") === TEXTO_PEDE_DESCRICAO && Date.now() - new Date(m.criado_em).getTime() < 24 * 3600_000);
+}
+/** Botão/pedido "Falar com atendente": 1ª vez pede a descrição (robô segue ligado); depois disso, atendente. */
+function planoAtendente(msgs: any[]): Plano {
+    if (jaPediuDescricao(msgs)) return { acao: "atendente", mensagens: [], motivo: "pediu atendente de novo depois de o robô perguntar o assunto", status: "pediu_atendente" };
+    return { acao: "responder", mensagens: [TEXTO_PEDE_DESCRICAO], status: "pediu_descricao" };
 }
 
 /** Atendente: robô sai da conversa, aluno recebe o aviso (se ainda não recebeu outro texto) e o administrador é avisado. */
@@ -762,8 +797,8 @@ async function responder(chave: string, mensagemId: number | null, esperaSegundo
         : direta === "pix_todos" ? await planoPix(telefone, undefined, "todos")
         : direta === "nao_vou_pagar" ? await planoNaoVouPagar(telefone)
         : direta === "ja_pagou" ? await planoJaPagou(telefone)
-        : direta === "atendente" ? { acao: "atendente" as const, mensagens: [], motivo: "tocou em \"Falar com atendente\"", status: "pediu_atendente" }
-        : await planoClaude(telefone, h.texto);
+        : direta === "atendente" ? planoAtendente(msgs)
+        : await planoClaude(telefone, h.texto, undefined, undefined, undefined, undefined, jaPediuDescricao(msgs));
 
     // Uma pessoa pode ter respondido enquanto o robô pensava.
     const agora = await ultimaMensagem(chave);
@@ -805,8 +840,8 @@ async function simular(corpo: any) {
         : direta === "pix_todos" ? await planoPix(telefone, pixDoTeste, "todos")
         : direta === "nao_vou_pagar" ? await planoNaoVouPagar(telefone, naoVouPagarDoTeste)
         : direta === "ja_pagou" ? await planoJaPagou(telefone, fichaDoTeste)
-        : direta === "atendente" ? { acao: "atendente", mensagens: [], motivo: "tocou em \"Falar com atendente\"", status: "pediu_atendente" }
-        : await planoClaude(telefone, conversa, corpo.aluno, pixDoTeste, fichaDoTeste, abertosDoTeste);
+        : direta === "atendente" ? planoAtendente(corpo.ja_pediu_descricao ? [{ direcao: "saida", corpo_texto: TEXTO_PEDE_DESCRICAO, criado_em: new Date().toISOString() }] : [])
+        : await planoClaude(telefone, conversa, corpo.aluno, pixDoTeste, fichaDoTeste, abertosDoTeste, !!corpo.ja_pediu_descricao);
     const mensagens = plano.acao === "atendente" && !plano.mensagens.length ? [TEXTO_ATENDENTE] : plano.modelo ? [`[Modelo ${plano.modelo.nome}] ${plano.modelo.texto}`] : plano.mensagens;
     const resultado: any = { contato_no_portal: !!contato, direta, acao: plano.acao, status: plano.status, motivo: plano.motivo ?? null, mensagens: corpo.admin ? mensagens.map((m) => m.slice(0, 400)) : mensagens, imagem: plano.imagem ?? null, aviso_admin: plano.avisoAdmin ?? null, modelo: plano.modelo ? { nome: plano.modelo.nome, params: plano.modelo.params } : null };
     if (corpo.enviar_admin) {
