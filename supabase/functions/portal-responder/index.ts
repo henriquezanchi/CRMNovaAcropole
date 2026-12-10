@@ -332,7 +332,12 @@ async function planoPix(telefone: string, pixSimulado?: any, meses?: "todos"): P
     if (p?.erro && p?.encontrado === undefined) return { acao: "atendente", mensagens: [], motivo: "Pix não gerado: " + p.erro, status: "pix_falhou", detalhe: p };
     if (p?.encontrado === false) return { acao: "atendente", mensagens: [TEXTO_NAO_ENCONTRADO], motivo: "aluno não encontrado no Portal pelo telefone", status: "nao_encontrado" };
     if (p?.erro) {
-        return { acao: "atendente", mensagens: [`Não consegui gerar o Pix agora: ${String(p.erro).slice(0, 200)}\nUm atendente vai te responder aqui em breve. 🙏`], motivo: "Pix não gerado: " + p.erro, status: "pix_erro", detalhe: p };
+        // Erro técnico (do Asaas, da Cora, HTTP) nunca vai ao aluno (dono, 10/12/2026: caso Aracelle/APS, "Asaas API
+        // /payments -> HTTP 400 ... Split desabilitado" chegou no WhatsApp). Só o texto feito para o aluno passa.
+        const erro = String(p.erro);
+        const tecnico = /API|HTTP|->|invalid_|Integra|Split|token|timeout|ECONN|fetch|\b[45]\d\d\b/i.test(erro);
+        const texto = tecnico ? "Não consegui gerar o Pix agora." : `Não consegui gerar o Pix agora: ${erro.slice(0, 200)}`;
+        return { acao: "atendente", mensagens: [`${texto}\nUm atendente vai te responder aqui em breve. 🙏`], motivo: "Pix não gerado: " + erro, status: "pix_erro", detalhe: p };
     }
     if (p?.emDia) {
         return { acao: "responder", mensagens: [`Sua contribuição está em dia, não há nada para pagar agora. 😊\nQuando quiser, é só acessar o Portal do Aluno: ${PORTAL_BASE}/portal`], status: "pix_em_dia" };
