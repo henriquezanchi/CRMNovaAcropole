@@ -69,6 +69,7 @@
 //   modelo:"pix_escolha"}; situação: {acao:"status_modelo", modelo:"pix_escolha"}.
 // Idempotência: portal_respostas_bot (chave primária = mensagem) impede responder a mesma mensagem duas vezes.
 // Deploy: npx supabase functions deploy portal-responder --no-verify-jwt   (só aceita o token interno)
+import { igualConstante, semDadosPessoais } from "../_shared/autorizacao.ts";
 import { supabaseAdmin } from "../_shared/supabaseAdmin.ts";
 import { chamarClaude } from "../_shared/anthropic.ts";
 import { montarHistoricoWpp } from "../_shared/historico-wpp.ts";
@@ -196,7 +197,8 @@ async function avisarAdmin(texto: string): Promise<void> {
     }).then((r) => r.body?.cancel()).catch(() => {});
     const fone = Deno.env.get("CALLMEBOT_PHONE"), chave = Deno.env.get("CALLMEBOT_APIKEY");
     if (fone && chave) {
-        await fetch(`https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(fone)}&text=${encodeURIComponent(texto)}&apikey=${encodeURIComponent(chave)}`,
+        // Serviço de terceiros: sem telefone/matrícula do aluno na URL (11/12/2026).
+        await fetch(`https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(fone)}&text=${encodeURIComponent(semDadosPessoais(texto))}&apikey=${encodeURIComponent(chave)}`,
             { signal: AbortSignal.timeout(10000) }).then((r) => r.body?.cancel()).catch(() => {});
     }
 }
@@ -681,9 +683,9 @@ const STATUS_CONCLUI_SOZINHO = new Set(["afastado", "pix_enviado", "pix_em_dia",
 async function concluirSozinho(chave: string, status: string): Promise<void> {
     try {
         const { error } = await supabaseAdmin.rpc("portal_chamado_concluir", { p_chave: chave, p_autor: "Robô do Portal", p_nota: "Resolvido pelo robô: " + status });
-        if (error) console.warn("portal-responder: não concluiu sozinho", chave, error.message);
+        if (error) console.warn("portal-responder: não concluiu sozinho", semDadosPessoais(chave), error.message);
     } catch (e) {
-        console.warn("portal-responder: não concluiu sozinho", chave, String(e));
+        console.warn("portal-responder: não concluiu sozinho", semDadosPessoais(chave), String(e));
     }
 }
 
@@ -1290,12 +1292,17 @@ async function rodadaAvisoPix(prazo: number) {
 Deno.serve(async (req) => {
     // 04/12/2026 (autorizado pelo dono): o Portal também pode chamar com a chave compartilhada PORTAL_CRM_TOKEN
     // (lib/crm-cliente.ts do Portal), porque o FUNIL_ANALISE_TOKEN não é legível fora do CRM.
-    const token = Deno.env.get("FUNIL_ANALISE_TOKEN");
-    const tokenPortal = Deno.env.get("PORTAL_CRM_TOKEN");
-    const recebido = req.headers.get("x-funil-token");
-    if (!recebido || !((token && recebido === token) || (tokenPortal && recebido === tokenPortal))) return new Response("Não autorizado", { status: 401 });
+    const token = Deno.env.get("FUNIL_ANALISE_TOKEN") || "";
+    const tokenPortal = Deno.env.get("PORTAL_CRM_TOKEN") || "";
+    const recebido = (req.headers.get("x-funil-token") || "").trim();
+    const interno = !!recebido && !!token && igualConstante(recebido, token);
+    const doPortal = !interno && !!recebido && !!tokenPortal && igualConstante(recebido, tokenPortal);
+    if (!interno && !doPortal) return new Response("Não autorizado", { status: 401 });
     let corpo: any = {};
     try { corpo = await req.json(); } catch { /* */ }
+    // 11/12/2026 (varredura): a chave do Portal só serve para o que o Portal precisa (contribuição recebida). Simulação com
+    // Pix real, leitura de URL arbitrária e criação de modelos ficam com o token interno.
+    if (doPortal && corpo.acao !== "contribuicao_recebida") return new Response("Não autorizado para esta ação", { status: 403 });
     try {
         if (corpo.acao === "simular") return json({ ok: true, ...(await simular(corpo)) });
         // Teste da leitura do comprovante: {acao:"ler_comprovante", url, pdf?, aluno?} só lê e confere, não envia nada.

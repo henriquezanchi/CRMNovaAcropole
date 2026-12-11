@@ -13,6 +13,7 @@ import { motivoRascunhoAgente } from "../_shared/rascunho-agente.mjs";
 import { aplicarReacao } from "../_shared/reacoes.ts";
 import { bloqueioDoNumero, GRAPH_VERSION, numeroParaNovaMensagem, numeroValidoParaCampanha, tokenDoNumero } from "../_shared/whatsapp-numeros.ts";
 import { chaveTelefone, envioDeHumano, MODELO_PORTAL } from "../_shared/portal.ts";
+import { ehChamadaDeServidor, ehChamadaDoPortal } from "../_shared/autorizacao.ts";
 
 function json(body: unknown, status = 200) {
     return new Response(JSON.stringify(body), {
@@ -85,7 +86,7 @@ Deno.serve(async (req) => {
         // "aniversario" = parabéns automático (parabenizar-aniversariantes):
         // só vale com o modelo `aniversario`, e aí não é campanha — só quem
         // pediu para não ser contatado bloqueia.
-        origemEnvio?: "manual" | "campanha" | "aniversario";
+        origemEnvio?: "manual" | "campanha" | "aniversario" | "aviso_dono";
         // Número escolhido pelo agendador de campanhas (agência ou número extra, 28/11/2026). Só vale para modelo
         // de campanha; qualquer outro envio segue a regra de sempre.
         phoneNumberIdEnvio?: string;
@@ -104,6 +105,10 @@ Deno.serve(async (req) => {
     const { pessoaIdentificador, telefoneWhatsapp, tipo, texto, templateNome, templateIdioma, templateParams, templatePreview, imagemUrl, documentoUrl, audioUrl, nomeArquivo, caption, atendenteNome, mensagemAlvoId, emoji, contextoMessageId, contextoPreview, contextoRemetente, origemEnvio, phoneNumberIdEnvio } = corpoReq;
     const envioPortal = !pessoaIdentificador && corpoReq.portal === true;
     if ((!pessoaIdentificador && !telefoneWhatsapp) || !tipo) return json({ ok: false, erro: "parametros_faltando" }, 400);
+    // Aviso ao dono vindo do Portal (origemEnvio "aviso_dono") só com credencial de servidor (11/12/2026, varredura: a
+    // função está publicada sem JWT e a chave publicável é pública). O resto do site do CRM continua como está até o
+    // login passar para o Supabase Auth (decisão do dono pendente).
+    if (origemEnvio === "aviso_dono" && !ehChamadaDeServidor(req) && !ehChamadaDoPortal(req)) return json({ ok: false, erro: "nao_autorizado" }, 401);
     if (!pessoaIdentificador && tipo !== "texto" && !envioPortal) return json({ ok: false, erro: "tipo_exige_lead" }, 400);
     if (envioPortal && tipo === "template" && templateNome !== MODELO_PORTAL) return json({ ok: false, erro: "modelo_nao_permitido", detalhe: { message: "Na seção Portal só o modelo do Portal pode ser enviado." } }, 400);
     if (tipo === "texto" && !texto?.trim()) return json({ ok: false, erro: "texto_vazio" }, 400);

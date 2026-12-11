@@ -27,6 +27,7 @@
 // são mantidas); cobrança FECHADA nunca é tocada.
 import { corsHeaders, handleCors } from "../_shared/cors.ts";
 import { supabaseAdmin } from "../_shared/supabaseAdmin.ts";
+import { ehChamadaDeServidor } from "../_shared/autorizacao.ts";
 
 const PERCENTUAL_COMISSAO = 0.3;
 const CENTAVOS_POR_MEMBRO_MODULO2 = 496;
@@ -318,6 +319,8 @@ Deno.serve(async (req) => {
     const mes = dataBase.slice(0, 7);
     const diaCobranca = diaDeCobranca(ano, mesNum);
     const forcar = corpo.forcar === true || !!corpo.data;
+    // Forçar a cobrança ou escolher a data gera rascunhos e manda WhatsApp ao administrador: só chamada de servidor (11/12/2026).
+    if (forcar && !ehChamadaDeServidor(req)) return json({ ok: false, erro: "nao_autorizado" }, 401);
     if (!forcar && dataBase !== diaCobranca) return json({ ok: true, naoEhDia: true, diaCobranca });
     const dataCobranca = forcar ? dataBase : diaCobranca;
 
