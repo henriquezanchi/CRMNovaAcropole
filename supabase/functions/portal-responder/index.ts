@@ -333,7 +333,7 @@ async function planoJaPagou(telefone: string, fichaSimulada?: any): Promise<Plan
 
 /** Pix pelo Portal: mês/valor, código sozinho e uma linha final. Sem Pix, explica e (no erro) chama atendente.
  * `meses: "todos"` (07/12/2026): Pix único de todos os meses em aberto (o Portal devolve como carrinho). */
-async function planoPix(telefone: string, pixSimulado?: any, meses?: "todos"): Promise<Plano> {
+async function planoPix(telefone: string, pixSimulado?: any, meses?: "todos", alunoSimulado?: any): Promise<Plano> {
     const p = pixSimulado ?? await chamarPortal("/api/crm/pix", meses === "todos" ? { telefone, meses } : { telefone });
     if (p?.erro && p?.encontrado === undefined) return { acao: "atendente", mensagens: [], motivo: "Pix não gerado: " + p.erro, status: "pix_falhou", detalhe: p };
     if (p?.encontrado === false) return { acao: "atendente", mensagens: [TEXTO_NAO_ENCONTRADO], motivo: "aluno não encontrado no Portal pelo telefone", status: "nao_encontrado" };
@@ -349,6 +349,14 @@ async function planoPix(telefone: string, pixSimulado?: any, meses?: "todos"): P
         return { acao: "atendente", mensagens: [`${texto}\nUm atendente vai te responder aqui em breve. 🙏`], motivo: "Pix não gerado: " + erro, status: "pix_erro", detalhe: p };
     }
     if (p?.emDia) {
+        // "Em dia" só quando a ficha confirma (auditoria da simulação, 10/12/2026: o robô dizia "em dia" para quem tinha
+        // mês a pagar). Se /api/crm/aluno ainda aponta um mês, não afirma nada: vai para a equipe conferir.
+        const a = alunoSimulado ?? await chamarPortal("/api/crm/aluno", { telefone }).catch(() => null);
+        const mesAberto = a?.proximoMesParaPagar || a?.mesesEmAtraso?.[0];
+        if (mesAberto) {
+            return { acao: "atendente", mensagens: [`Não consegui gerar o Pix de ${mesAberto} agora. Um atendente vai te responder aqui em breve. 🙏`],
+                motivo: `Pix: Portal devolveu "em dia", mas a ficha aponta ${mesAberto} — conferir`, status: "pix_em_dia_conflito", detalhe: { pix: p, aluno: a } };
+        }
         return { acao: "responder", mensagens: [`Sua contribuição está em dia, não há nada para pagar agora. 😊\nQuando quiser, é só acessar o Portal do Aluno: ${PORTAL_BASE}/portal`], status: "pix_em_dia" };
     }
     if (!p?.pix || !Number.isFinite(Number(p?.valor))) return { acao: "atendente", mensagens: [], motivo: "Pix sem código na resposta do Portal", status: "pix_invalido", detalhe: p };
@@ -833,11 +841,12 @@ async function simular(corpo: any) {
     // Escolha dos meses (07/12/2026): `abertos` simulado (ex.: {quantidade:3,total:450,pelaCora:true}) monta a pergunta
     // sem consultar o Portal nem a Meta; sem `abertos`, um mês só (fluxo de sempre). `abertos_real=true` consulta o Portal.
     const abertosDoTeste = corpo.abertos_real === true ? undefined : (corpo.abertos ?? { encontrado: true, pelaCora: true, quantidade: 1, total: 150, meses: [{ mes: "dezembro/2026", valor: 150 }] });
-    const plano: Plano = contato && escolaSemContribuicao(contato.filial) && direta && direta !== "atendente"
+    // Escola do cenário (simulação em massa, 10/12/2026): aluno.filialSigla vale mais que o contato do número de teste.
+    const plano: Plano = escolaSemContribuicao(corpo.aluno?.filialSigla ?? contato?.filial) && direta && direta !== "atendente"
             ? { acao: "responder", mensagens: [TEXTO_CONTRIBUICAO_INDISPONIVEL], status: "contribuicao_indisponivel" }
         : direta === "pix" ? await planoEscolhaMeses(telefone, chave, abertosDoTeste, pixDoTeste)
-        : direta === "pix_mais_antigo" ? await planoPix(telefone, pixDoTeste)
-        : direta === "pix_todos" ? await planoPix(telefone, pixDoTeste, "todos")
+        : direta === "pix_mais_antigo" ? await planoPix(telefone, pixDoTeste, undefined, corpo.aluno)
+        : direta === "pix_todos" ? await planoPix(telefone, pixDoTeste, "todos", corpo.aluno)
         : direta === "nao_vou_pagar" ? await planoNaoVouPagar(telefone, naoVouPagarDoTeste)
         : direta === "ja_pagou" ? await planoJaPagou(telefone, fichaDoTeste)
         : direta === "atendente" ? planoAtendente(corpo.ja_pediu_descricao ? [{ direcao: "saida", corpo_texto: TEXTO_PEDE_DESCRICAO, criado_em: new Date().toISOString() }] : [])
