@@ -2,9 +2,11 @@ import {test} from 'node:test';import assert from 'node:assert/strict';import {r
 // Escolha dos meses do Pix (decisão do dono, 07/12/2026): com mais de um mês em aberto o robô pergunta "Só o mais antigo"
 // ou "Todos os abertos" (modelo portal_pix_escolha_meses); com um só, ou sem o modelo, segue o Pix do mais antigo.
 const {default:ts}=await import(process.env.TYPESCRIPT_MODULE||'/workspace/BPO/node_modules/typescript/lib/typescript.js');
-const src=(await readFile('supabase/functions/portal-responder/index.ts','utf8')).replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
+const bruto=await readFile('supabase/functions/portal-responder/index.ts','utf8');
+// Nomes importados lidos do próprio fonte (11/12/2026): a lista fixa ficava para trás a cada import novo e o teste quebrava.
+const importados=[...bruto.matchAll(/^import\s*\{([^}]*)\}\s*from/gm)].flatMap((m)=>m[1].split(',').map((x)=>x.trim().replace(/^type\s+/,'').split(/\s+as\s+/).pop()).filter(Boolean));
+const src=bruto.replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
 const js=ts.transpileModule(src,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
-const importados=['supabaseAdmin','chamarClaude','montarHistoricoWpp','ehRespostaAutomatica','chamarPortal','chaveTelefone','contatoDoPortal','MODELO_PIX_CARRINHO_EM_ABERTO','MODELO_PIX_EM_ABERTO','MODELO_PIX_ESCOLHA_MESES','MODELO_CONTRIBUICAO_RECEBIDA','MODELO_PORTAL','NOME_ROBO_PORTAL','NOME_TABELA_LEADS','NOME_TABELA_MENSAGENS','temTagNaoContatar','GRAPH_VERSION','PHONE_ID_PADRAO','TOKEN_PADRAO','MODELO_CONVITE_PORTAL','enviarModeloPor','escolherNumero','numerosDeEnvio','ultimaConversa'];
 const chamadas=[];
 const portalFalso=async(caminho,corpo)=>{chamadas.push({caminho,corpo});if(caminho==='/api/crm/pix')return{encontrado:true,emDia:false,mes:corpo.meses==='todos'?'contribuição de outubro, novembro e dezembro de 2026':'outubro/2026',valor:corpo.meses==='todos'?450:150,pix:'000-PIX-TESTE',pendencias:0,carrinho:corpo.meses==='todos'};throw new Error('rota inesperada '+caminho);};
 const valores={chamarPortal:portalFalso,MODELO_PIX_ESCOLHA_MESES:'portal_pix_escolha_meses',chaveTelefone:(t)=>String(t).replace(/\D/g,'').slice(-10),contatoDoPortal:async()=>null,PHONE_ID_PADRAO:'111',TOKEN_PADRAO:'t'};

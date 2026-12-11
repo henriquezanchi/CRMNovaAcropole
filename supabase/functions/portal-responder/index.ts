@@ -145,7 +145,10 @@ function intencaoDireta(texto: string, tipo: string): IntencaoDireta | null {
     if (/^todos os abertos$/.test(t) || (tipo === "botao" && /todos os abertos/.test(t))) return "pix_todos";
     // "Já paguei" curto e sem reclamação (05/12/2026): confere a ficha da escola e responde, sem atendente. Inclui
     // "paguei mas ainda aparece em aberto" (a conferência resolve). Frases longas ou com "não"/"errado" vão para a IA.
-    if (t.length <= 120 && /\b(ja|já)? ?(paguei|pago|pagou|quitei|quitado|realizad[oa]|efetuad[oa]|feito)\b/.test(t) && /pag|quit/.test(t) && !/n[aã]o|nao|porem|errad|cobran|duas vezes|dobro/.test(t)) return "ja_pagou";
+    // Varredura 10/12/2026 (item 17): pergunta sobre COMO pagar ("como pago?", "onde pago?", "posso pagar amanhã?")
+    // não é "já paguei"; vai para a IA.
+    const pergunta = /\b(como|onde|quando|qual|quais|posso|consigo|preciso|pode|da pra|dá pra|tem como)\b/.test(t);
+    if (!pergunta && t.length <= 120 && /\b(ja|já)? ?(paguei|pago|pagou|quitei|quitado|realizad[oa]|efetuad[oa]|feito)\b/.test(t) && /pag|quit/.test(t) && !/n[aã]o|nao|porem|errad|cobran|duas vezes|dobro/.test(t)) return "ja_pagou";
     // Botão do aviso de Pix em aberto (02/12/2026). Vem antes do "pix" por segurança, caso o texto do botão mude.
     if (/^nao vou pagar( este)?$/.test(t) || (tipo === "botao" && /nao vou pagar/.test(t))) return "nao_vou_pagar";
     if (/^(receber )?(o )?codigo (do )?pix$/.test(t) || (tipo === "botao" && /pix/.test(t))) return "pix";
@@ -488,7 +491,7 @@ QUANDO USAR CADA AÇÃO (campo "acao")
   • situação da contribuição, meses sem pagamento localizado, pendências e próximo mês para pagar (só com os valores de DADOS DO ALUNO, no tom da POSTURA);
   • como pagar (pelo Portal, no link de pagamento, ou com o código Pix por aqui) e que a confirmação aparece no Portal;
   • como acessar o Portal (orientação acima);
-  • dúvidas sobre o aviso de Pix recebido: é um lembrete automático de que o Pix daquele mês está em aberto; quem já pagou pode desconsiderar (ou use "ja_pagou"); não há multa nem bloqueio por não pagar o Pix do aviso, e quem não vai pagar aquele Pix pode simplesmente ignorá-lo; dá para pedir um Pix novo quando quiser;
+  • dúvidas sobre o aviso de Pix recebido: é um lembrete automático de que o Pix daquele mês está em aberto; quem já pagou pode desconsiderar (ou use "ja_pagou"); não há bloqueio por não pagar o Pix do aviso, e quem não vai pagar aquele Pix pode simplesmente ignorá-lo; dá para pedir um Pix novo quando quiser (o valor de um mês vencido pode incluir juros da escola: use só o que está em DADOS DO ALUNO, nunca calcule);
   • "para onde vai o pagamento" / "qual escola recebe": a contribuição é da escola da pessoa (campo Escola em DADOS DO ALUNO);
   • pergunta de quanto é a contribuição: o valor de "Contribuição mensal";
   • mensagem que claramente veio por engano (assunto de outro serviço, outra pessoa): responda curto que parece ter vindo por engano e que você está por aqui para o Portal do Aluno;
@@ -505,10 +508,10 @@ Ela recebeu o aviso de um mês antigo e diz que pagou, que paga adiantado, que "
 4. Peça os comprovantes desses meses por aqui ("caso já tenha realizado, me envia o comprovante, por gentileza! Pode ter sido alguma falha no sistema, e a equipe já corrige"). Se o valor pago parece maior que a contribuição, pergunte se ela paga também para outra pessoa.
 5. Feche gentil ("qualquer dúvida, estou por aqui"). A recomendação do Portal pode vir depois, quando a situação estiver esclarecida.
 Exemplo: "Imagino que tenha pago direto para a escola; às vezes o voluntário leva um tempo para incluir, ou houve falha no lançamento. Aqui, cada pagamento abate o mês mais antigo em aberto, e ainda não localizamos julho/2026 (R$ 180,00) nem agosto/2026 (R$ 180,00). Se puder, me envia os comprovantes desses meses por aqui, que a equipe confere e corrige. Dezembro está dentro do prazo, viu? 😊"
-Outras respostas do Henrique que valem como padrão: "para onde vai o Pix" = por enquanto cai na conta centralizadora do Portal (Barra do Garças) e é repassado à escola da pessoa, até as contas da escola serem ligadas; "o link do Asaas por e-mail continua?" = continua por enquanto, e dá para pagar pelo canal que preferir, mas pelo Portal o pagamento é reconhecido na hora e a pessoa deixa de receber avisos.
+Outras respostas do Henrique que valem como padrão: "para onde vai o Pix" = responda pela linha "Onde cai o Pix" de DADOS DO ALUNO (conta centralizadora do Portal, em Barra do Garças, repassada à escola, ou a conta da própria escola); "o link do Asaas por e-mail continua?" = continua por enquanto, e dá para pagar pelo canal que preferir, mas pelo Portal o pagamento é reconhecido na hora e a pessoa deixa de receber avisos.
 
 RESPOSTAS PRONTAS DO DONO (use em "nenhuma", adaptando só o começo; nunca chame atendente para estes casos)
-- "No comprovante aparece Barra do Garças" / "o Pix foi para Barra do Garças, está certo?" / "Nova Acrópole Barra do Garças": "Sim, por enquanto a escola de Barra do Garças está centralizando as atividades no Portal, mas não se preocupe, está tudo correto. Tão logo a sua unidade consiga realizar a parte burocrática, irá aparecer o nome correto. 🙏" (texto do dono; use assim) Se ela também disser que pagou, complete que a confirmação aparece no Portal.
+- "No comprovante aparece Barra do Garças" / "o Pix foi para Barra do Garças, está certo?" / "Nova Acrópole Barra do Garças" (só quando "Onde cai o Pix" for a conta centralizadora): "Sim, por enquanto a escola de Barra do Garças está centralizando as atividades no Portal, mas não se preocupe, está tudo correto. Tão logo a sua unidade consiga realizar a parte burocrática, irá aparecer o nome correto. 🙏" (texto do dono; use assim) Se ela também disser que pagou, complete que a confirmação aparece no Portal.
 - "Paguei pelo Portal e ainda aparece em aberto": peça para atualizar a página do Portal; se continuar em aberto, peça o comprovante por aqui para a equipe conferir.
 - "Paguei duas vezes" / "paguei em dobro": acolha, peça o comprovante dos dois pagamentos por aqui e diga que a equipe confere. Nunca prometa devolução nem crédito. Se ela já mandou os comprovantes, "atendente".
 - "O Pix não funcionou" / "código inválido" / "venceu": ofereça um código novo (ação "pix").
@@ -525,11 +528,17 @@ SAÍDA: só um JSON, sem texto fora dele:
 /** Meses em aberto (atrasados + próximo a pagar) com valor e total (dono, 05/12/2026: responder nesse formato). */
 function emAbertoDoAluno(aluno: any): { linha: string; total: number; parcial: number } {
     const mensal = Number(aluno?.contribuicaoMensal) || 0;
-    const meses: string[] = [...(aluno?.mesesEmAtraso || [])];
-    if (aluno?.proximoMesParaPagar && !meses.includes(aluno.proximoMesParaPagar)) meses.push(aluno.proximoMesParaPagar);
-    const parcial = meses.length * mensal; // só contribuições
-    const total = parcial + (Number(aluno?.totalPendencias) || 0);
-    const linha = meses.length && mensal ? meses.map((m) => `${m}: ${reais(mensal)}`).join("; ") + ` | TOTAL sem pagamento localizado: ${reais(total)}${Number(aluno?.totalPendencias) > 0 ? ` (inclui as pendências vencidas; só contribuições: ${reais(parcial)})` : ""}` : "nenhum";
+    // Varredura 10/12/2026 (item 16): o Portal manda cada mês com o valor que cobra hoje (desconto de pontualidade e
+    // juros da escola já aplicados); "meses × contribuição" só quando essa lista não vier (Portal antigo).
+    const comValor: { mes: string; valor: number }[] = Array.isArray(aluno?.mesesEmAbertoComValor)
+        ? aluno.mesesEmAbertoComValor.filter((x: any) => x && typeof x.mes === "string" && Number.isFinite(Number(x.valor))).map((x: any) => ({ mes: x.mes, valor: Number(x.valor) }))
+        : [];
+    const meses: string[] = comValor.length ? comValor.map((x) => x.mes) : [...(aluno?.mesesEmAtraso || [])];
+    if (!comValor.length && aluno?.proximoMesParaPagar && !meses.includes(aluno.proximoMesParaPagar)) meses.push(aluno.proximoMesParaPagar);
+    const valorDe = (m: string) => comValor.find((x) => x.mes === m)?.valor ?? mensal;
+    const parcial = Math.round(meses.reduce((s, m) => s + valorDe(m), 0) * 100) / 100; // só contribuições
+    const total = Math.round((parcial + (Number(aluno?.totalPendencias) || 0)) * 100) / 100;
+    const linha = meses.length && (mensal || comValor.length) ? meses.map((m) => `${m}: ${reais(valorDe(m))}`).join("; ") + ` | TOTAL sem pagamento localizado: ${reais(total)}${Number(aluno?.totalPendencias) > 0 ? ` (inclui as pendências vencidas; só contribuições: ${reais(parcial)})` : ""}` : "nenhum";
     return { linha, total, parcial };
 }
 
@@ -543,7 +552,8 @@ function promptDinamico(aluno: any, conversa: string, semContribuicao = false): 
 - Contribuição mensal: ${Number(aluno?.contribuicaoMensal) > 0 ? reais(Number(aluno.contribuicaoMensal)) : "(não informada)"}
 - Meses sem pagamento localizado (vencidos): ${(aluno?.mesesEmAtraso || []).length ? aluno.mesesEmAtraso.join(", ") : "nenhum"}
 - Próximo mês para pagar: ${aluno?.proximoMesParaPagar || "nenhum (em dia)"}
-- Meses sem pagamento localizado, com valor (vencidos + próximo a pagar): ${linhaAberto}
+- Meses sem pagamento localizado, com valor (vencidos + próximo a pagar; o valor de cada mês já tem o desconto de pontualidade ou os juros da escola, quando houver): ${linhaAberto}
+- Onde cai o Pix: ${aluno?.pixCaiEm === "escola" ? "na conta da própria escola da pessoa" : aluno?.pixCaiEm === "centralizadora" ? "na conta centralizadora do Portal (Nova Acrópole Barra do Garças) e é repassado à escola da pessoa" : "(não informado)"}
 - Pendências vencidas: ${pend ? "\n" + pend : "nenhuma"}
 - Total das pendências: ${Number(aluno?.totalPendencias) > 0 ? reais(Number(aluno.totalPendencias)) : "R$ 0,00"}
 - E-mail do cadastro na escola (parcial): ${aluno?.emailDoCadastro || "(não informado)"}
