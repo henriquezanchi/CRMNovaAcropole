@@ -405,18 +405,18 @@ async function numeroDaConversa(chave: string, modelo: string): Promise<NumeroEn
  * sempre: o Pix do mês mais antigo. Nada é criado no Portal nesta consulta.
  * Simulação: `abertosSimulado` dispensa a consulta ao Portal, a aprovação do modelo e o número (não envia nada).
  */
-async function planoEscolhaMeses(telefone: string, chave: string | null, abertosSimulado?: any, pixSimulado?: any): Promise<Plano> {
+async function planoEscolhaMeses(telefone: string, chave: string | null, abertosSimulado?: any, pixSimulado?: any, alunoSimulado?: any): Promise<Plano> {
     const simulando = abertosSimulado !== undefined;
-    if (!simulando && !(await modeloPixAprovado(MODELO_PIX_ESCOLHA_MESES))) return planoPix(telefone, pixSimulado);
+    if (!simulando && !(await modeloPixAprovado(MODELO_PIX_ESCOLHA_MESES))) return planoPix(telefone, pixSimulado, undefined, alunoSimulado);
     const a = abertosSimulado ?? await chamarPortal("/api/crm/pix-abertos", { telefone });
     if (a?.encontrado === false) return { acao: "atendente", mensagens: [TEXTO_NAO_ENCONTRADO], motivo: "aluno não encontrado no Portal pelo telefone", status: "nao_encontrado" };
     const quantidade = Number(a?.quantidade), total = Number(a?.total);
     if (a?.erro || !a?.pelaCora || !(quantidade > 1) || !Number.isFinite(total) || total <= 0) {
-        const p = await planoPix(telefone, pixSimulado);
+        const p = await planoPix(telefone, pixSimulado, undefined, alunoSimulado);
         return a?.erro ? { ...p, detalhe: { ...(p.detalhe as any ?? {}), abertosErro: String(a.erro).slice(0, 200) } } : p;
     }
     const numero = simulando ? null : await numeroDaConversa(chave ?? chaveTelefone(telefone) ?? "", MODELO_PIX_ESCOLHA_MESES);
-    if (!simulando && !numero) return { ...(await planoPix(telefone, pixSimulado)), detalhe: { semNumeroComModelo: true } };
+    if (!simulando && !numero) return { ...(await planoPix(telefone, pixSimulado, undefined, alunoSimulado)), detalhe: { semNumeroComModelo: true } };
     const nome = String(a?.primeiroNome || (chave ? (await contatoDoPortal(chave))?.nome : null) || "tudo bem").split(" ")[0];
     const params = [nome, String(quantidade), reais(total)];
     return {
@@ -600,7 +600,7 @@ async function planoClaude(telefone: string, conversa: string, alunoSimulado?: a
         return { acao: "atendente", mensagens: [], motivo: "IA devolveu formato inválido", status: "ia_json_invalido", detalhe: { bruto: r.texto.slice(0, 500) } };
     }
     const acao = String(d.acao || "").toLowerCase();
-    if (acao === "pix") { const p = await planoEscolhaMeses(telefone, chaveTelefone(telefone), abertosSimulado, pixSimulado); return { ...p, detalhe: { ia: d, ...(p.detalhe as any ?? {}) } }; }
+    if (acao === "pix") { const p = await planoEscolhaMeses(telefone, chaveTelefone(telefone), abertosSimulado, pixSimulado, aluno); return { ...p, detalhe: { ia: d, ...(p.detalhe as any ?? {}) } }; }
     // Pedido de pessoa sem dizer o assunto: pergunta antes (uma vez), como no botão.
     if (acao === "perguntar_assunto") return jaPediu
         ? { acao: "atendente", mensagens: [], motivo: "pediu uma pessoa de novo depois de o robô perguntar o assunto", status: "ia_atendente", detalhe: { ia: d } }
@@ -844,7 +844,7 @@ async function simular(corpo: any) {
     // Escola do cenário (simulação em massa, 10/12/2026): aluno.filialSigla vale mais que o contato do número de teste.
     const plano: Plano = escolaSemContribuicao(corpo.aluno?.filialSigla ?? contato?.filial) && direta && direta !== "atendente"
             ? { acao: "responder", mensagens: [TEXTO_CONTRIBUICAO_INDISPONIVEL], status: "contribuicao_indisponivel" }
-        : direta === "pix" ? await planoEscolhaMeses(telefone, chave, abertosDoTeste, pixDoTeste)
+        : direta === "pix" ? await planoEscolhaMeses(telefone, chave, abertosDoTeste, pixDoTeste, corpo.aluno)
         : direta === "pix_mais_antigo" ? await planoPix(telefone, pixDoTeste, undefined, corpo.aluno)
         : direta === "pix_todos" ? await planoPix(telefone, pixDoTeste, "todos", corpo.aluno)
         : direta === "nao_vou_pagar" ? await planoNaoVouPagar(telefone, naoVouPagarDoTeste)
