@@ -55,7 +55,6 @@ function rotuloEscola(f: any): string {
 
 const curtoEscola = (n: string) => String(n).replace(/^Goiânia - /, "").replace(/\/MT$/, "");
 const dataCurta = (iso: string) => dataBR(iso).slice(0, 5);
-const nomeProprio = (n: string) => String(n || "").toLowerCase().replace(/(^|\s)\S/g, (x) => x.toUpperCase());
 
 // Tudo o que a mensagem de cobrança precisa: a cobrança do mês (cobrancas_mensais, com a composição quando junta
 // outras escolas), as matrículas de pessoas que nós atendemos, o resumo de contatos por escola e o painel com PIN.
@@ -84,14 +83,9 @@ async function contextoMensagem(f: any, competencia: string, de: string, ate: st
     ]);
     const url = new Map((atalhos || []).map((x: any) => [x.rotulo, x.url]));
     const pin = new Map((links || []).map((x: any) => [x.rotulo, x.pin_trocar && x.pin_provisorio ? x.pin_provisorio : null]));
-    const paineis = escolas.filter((e) => url.get(e)).map((e) => ({ escola: e, url: url.get(e), pin: pin.get(e) || null }));
+    const paineis = [f.nome].filter((e) => url.get(e)).map((e) => ({ escola: e, url: url.get(e), pin: pin.get(e) || null }));
     const daEscola = itens.filter((i: any) => i.filial === f.nome || f.agrupadas.includes(i.filial));
     return { cm, proprios, daEscola, fixos, contatos, paineis, filial };
-}
-
-function linhaAluno(i: any): string {
-    const extra = (i.recuperado ? ", reingresso" : "") + (i.ativo === false ? ", já saiu da escola" : "");
-    return `   – ${nomeProprio(i.nome)} (${i.nivel || "?"}, ${dataCurta(i.data_efetiva)}${extra})`;
 }
 
 function mensagemCobranca(f: any, ctx: any, valor: number, competencia: string, de: string, ate: string, pag: any): string {
@@ -125,13 +119,11 @@ function mensagemCobranca(f: any, ctx: any, valor: number, competencia: string, 
             const c = Math.round(lista.length * mens * 30);
             total += c;
             L.push(`• ${curtoEscola(e)}: ${lista.length} matrícula${lista.length > 1 ? "s" : ""} × ${reais(Math.round(mens * 100))} × 30% = ${reais(c)}`);
-            for (const i of lista) L.push(linhaAluno(i));
         }
         L.push(`Comissão: ${reais(total)}`);
     } else if (ctx.daEscola.length) {
         const q = ctx.daEscola.length;
-        L.push(`Neste período, ${q} pessoa${q > 1 ? "s" : ""} que nós atendemos ${q > 1 ? "se matricularam" : "se matriculou"} na escola:`);
-        for (const i of ctx.daEscola) L.push(linhaAluno(i));
+        L.push(`Neste período, ${q} pessoa${q > 1 ? "s" : ""} que nós atendemos ${q > 1 ? "se matricularam" : "se matriculou"} na escola.`);
     } else {
         L.push("Neste período, ainda não houve matrícula de pessoas encaminhadas pelo nosso atendimento.");
     }
@@ -143,11 +135,9 @@ function mensagemCobranca(f: any, ctx: any, valor: number, competencia: string, 
         if (pag.boleto_url) L.push("", `${pag.somente_pix ? "QR Code do Pix" : "Boleto"}: ${pag.boleto_url}`);
     }
     if (ctx.paineis.length) {
-        L.push("", "*Acompanhamento*", "Todos os contatos e o resultado de cada conversa estão no painel." +
-            (ctx.paineis.some((p: any) => p.pin) ? " No primeiro acesso com o PIN provisório, o painel pede para você criar o seu próprio PIN." : ""));
-        for (const p of ctx.paineis) {
-            L.push(`• ${curtoEscola(p.escola)}: ${p.url}`, `  PIN: ${p.pin || "o que você já criou no painel"}`);
-        }
+        const p = ctx.paineis[0];
+        L.push("", "*Acompanhamento*", "Todos os contatos e o resultado de cada conversa estão no painel:", p.url,
+            p.pin ? `PIN provisório: ${p.pin} (no primeiro acesso, o painel pede para você criar o seu próprio PIN)` : "PIN: o que você já criou no painel");
     }
     L.push("", "Qualquer dúvida, estou à disposição.");
     return L.join("\n");
