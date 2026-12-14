@@ -258,6 +258,25 @@ async function gerar(corpo: any, autor: string) {
     return { resultados };
 }
 
+// Refaz o texto das cobranças já geradas de um mês (mesmo Pix/boleto, sem criar cobrança nova).
+async function remontarMensagens(corpo: any) {
+    const amb = corpo.ambiente === "stage" ? "stage" : "producao";
+    const escolas = new Map((await escolasCobradas()).map((f: any) => [f.nome, f]));
+    const { data: linhas } = await supabaseAdmin.from("cobrancas_cora").select("*")
+        .eq("competencia", corpo.competencia).eq("ambiente", amb).not("cora_invoice_id", "is", null).neq("status", "CANCELLED");
+    const feitas = [];
+    for (const c of linhas || []) {
+        const f: any = escolas.get(c.filial);
+        if (!f) continue;
+        const ctx = await contextoMensagem(f, corpo.competencia, corpo.de, corpo.ate);
+        const pag = { vencimento: c.vencimento, pix_emv: c.pix_emv, boleto_url: c.boleto_url, somente_pix: !!c.pix_emv && !c.linha_digitavel };
+        const mensagem = mensagemCobranca(f, ctx, c.valor_centavos, corpo.competencia, corpo.de, corpo.ate, pag);
+        await supabaseAdmin.from("cobrancas_cora").update({ mensagem, mensagem_lembrete: mensagemLembrete(c), atualizado_em: new Date().toISOString() }).eq("id", c.id);
+        feitas.push(c.filial);
+    }
+    return { feitas };
+}
+
 // Atualiza pela Cora o status das cobranças ainda não pagas (ou só uma, pelo id da fatura).
 async function consultar(invoiceId?: string) {
     let q = supabaseAdmin.from("cobrancas_cora").select("*").not("cora_invoice_id", "is", null);
@@ -326,6 +345,7 @@ Deno.serve(async (req) => {
         const autor = String(corpo.usuario || "Sistema");
         if (corpo.acao === "previa") return json({ ok: true, ...(await previa(corpo)) });
         if (corpo.acao === "gerar") return json({ ok: true, ...(await gerar(corpo, autor)) });
+        if (corpo.acao === "remontar_mensagens") return json({ ok: true, ...(await remontarMensagens(corpo)) });
         if (corpo.acao === "marcar_enviada") {
             await supabaseAdmin.from("cobrancas_cora").update({ enviada_em: new Date().toISOString() }).eq("id", corpo.id).is("enviada_em", null);
             return json({ ok: true });

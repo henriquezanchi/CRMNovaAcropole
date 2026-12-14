@@ -57,7 +57,7 @@ async function renderizarCobrancasCora() {
     const p = padroesCora();
     box.innerHTML = `
         <div class="cora-filtros">
-            <label>Mês da cobrança<br><input type="month" id="coraCompetencia" value="${p.competencia}"></label>
+            <label>Mês da cobrança<br><input type="month" id="coraCompetencia" value="${p.competencia}" onchange="listarCobrancasCora()"></label>
             <label>Resumo de contatos de<br><input type="date" id="coraDe" value="${p.de}"></label>
             <label>até<br><input type="date" id="coraAte" value="${p.ate}"></label>
             <label>Vencimento<br><input type="date" id="coraVencimento" value="${p.vencimento}"></label>
@@ -130,8 +130,11 @@ async function listarCobrancasCora() {
     if (!alvo) return;
     // Só o ambiente escolhido no filtro (Produção por padrão): cobrança de teste não se mistura com a real.
     const ambiente = (document.getElementById('coraAmbiente') || {}).value || 'producao';
-    const { data, error } = await window.supabaseClient.from('cobrancas_cora').select('*').eq('ambiente', ambiente).order('valor_centavos', { ascending: false }).limit(100);
+    // Só o mês escolhido em "Mês da cobrança"; de meses anteriores, só o que ainda não foi pago.
+    const comp = (document.getElementById('coraCompetencia') || {}).value || '';
+    const { data: todas, error } = await window.supabaseClient.from('cobrancas_cora').select('*').eq('ambiente', ambiente).order('valor_centavos', { ascending: false }).limit(200);
     if (error) { alvo.textContent = 'Erro: ' + error.message; return; }
+    const data = (todas || []).filter((c) => !comp || c.competencia === comp || (c.competencia < comp && !['PAID', 'CANCELLED'].includes(c.status)));
     if (!data.length) { alvo.innerHTML = '<p class="report-sub">Nenhuma cobrança gerada ainda.</p>'; return; }
     // Telefones lidos a cada abertura: o que for preenchido em Gerenciar Filiais vale na hora.
     const { data: fs } = await window.supabaseClient.from('filiais').select('nome, whatsapp_chefe_numero, whatsapp_economia');
