@@ -165,7 +165,7 @@ Deno.serve(async (req) => {
         const novoHash = await sha256(`${link.id}:${novo}`);
         if (novoHash === link.pin_hash) return responder({ ok: false, erro: "Escolha um PIN diferente do provisório." }, 400);
         const { error } = await supabaseAdmin.from("painel_resultados_links").update({
-            pin_hash: novoHash, pin_trocar: false, pin_definido_em: new Date().toISOString(), pin_tentativas: 0, pin_bloqueado_ate: null,
+            pin_hash: novoHash, pin_trocar: false, pin_provisorio: null, pin_definido_em: new Date().toISOString(), pin_tentativas: 0, pin_bloqueado_ate: null,
         }).eq("id", link.id);
         if (error) return responder({ ok: false, erro: "Não foi possível salvar o PIN agora." }, 503);
         // Derruba as outras sessões (quem entrou com o PIN antigo); a deste aparelho continua.

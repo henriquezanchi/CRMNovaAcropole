@@ -91,7 +91,7 @@ async function carregarPreviaCora() {
             <td style="text-align:right;"><input type="number" step="0.01" min="5" style="width:100px;text-align:right;" data-cora-valor="${i}" value="${it.valor_centavos != null ? (it.valor_centavos / 100).toFixed(2) : ''}"></td>
             <td style="text-align:right;">${rel.contatados ?? '—'} / ${rel.responderam ?? '—'} / ${rel.inscritos ?? '—'}</td>
             <td>${semCnpj ? '<span style="color:#b91c1c;">Falta CNPJ (Gerenciar Filiais)</span>' : (ja ? 'Já gerada' : 'Pronta')}</td>
-        </tr>`;
+        </tr>${it.mensagem ? `<tr><td></td><td colspan="5"><details><summary style="cursor:pointer;font-size:12px;">Ver mensagem (o Pix entra depois de gerar)</summary><pre style="white-space:pre-wrap;font-size:12px;background:#f8fafc;padding:10px;border-radius:6px;">${escapeHTML(it.mensagem)}</pre></details></td></tr>` : ''}`;
     }).join('');
     const total = previaCora.reduce((s, it) => s + (it.valor_centavos || 0), 0);
     alvo.innerHTML = `

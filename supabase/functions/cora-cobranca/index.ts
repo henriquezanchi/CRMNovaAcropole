@@ -53,30 +53,104 @@ function rotuloEscola(f: any): string {
     return f.agrupadas.length ? `${base} e ${f.agrupadas.map((n: string) => n.replace(/^Goiânia - /, "")).join(" e ")}` : base;
 }
 
-function mensagemCobranca(f: any, valor: number, rel: any, de: string, ate: string, pag: any): string {
-    const linhas = [
-        "Olá! Tudo bem?", "",
-        `Chegou o período de faturamento do trabalho de contatos da Nova Acrópole ${rotuloEscola(f)}.`, "",
-        "*Como é calculado*",
-        f.override ? "O valor é o fixo mensal combinado com a escola."
-            : "O valor é fixo, de acordo com o número de membros ativos da escola: R$ 4,96 por membro.",
-    ];
-    if (!f.override && f.membros_calc != null) linhas.push(`• ${f.membros_calc} membros × R$ 4,96`);
-    linhas.push(`*Total: ${reais(valor)}*`);
-    if (rel && Number(rel.contatados) >= 5) {
-        const pct = rel.contatados ? Math.round((rel.responderam / rel.contatados) * 100) : 0;
-        linhas.push("", `*Resumo do trabalho (${diaMes(de)} a ${diaMes(ate)})*`,
-            `• ${rel.contatados} pessoas contatadas pelo WhatsApp`, `• ${rel.responderam} responderam (${pct}%)`);
-        if (Number(rel.inscritos) > 0) linhas.push(`• ${rel.inscritos} se ${rel.inscritos === 1 ? "inscreveu" : "inscreveram"} em atividades da Nova Acrópole depois do contato`);
+const curtoEscola = (n: string) => String(n).replace(/^Goiânia - /, "").replace(/\/MT$/, "");
+const dataCurta = (iso: string) => dataBR(iso).slice(0, 5);
+const nomeProprio = (n: string) => String(n || "").toLowerCase().replace(/(^|\s)\S/g, (x) => x.toUpperCase());
+
+// Tudo o que a mensagem de cobrança precisa: a cobrança do mês (cobrancas_mensais, com a composição quando junta
+// outras escolas), as matrículas de pessoas que nós atendemos, o resumo de contatos por escola e o painel com PIN.
+async function contextoMensagem(f: any, competencia: string, de: string, ate: string) {
+    const { data: cms } = await supabaseAdmin.from("cobrancas_mensais").select("*").eq("mes", competencia);
+    const cm = (cms || []).find((c: any) => c.filial === f.nome) || null;
+    const ids = (cms || []).map((c: any) => c.id);
+    const { data: itensBrutos } = ids.length
+        ? await supabaseAdmin.from("cobranca_itens").select("cobranca_id, filial, nome, nivel, data_efetiva, recuperado, ativo, incluido").in("cobranca_id", ids)
+        : { data: [] };
+    const itens = (itensBrutos || []).filter((i: any) => i.incluido !== false);
+    const { data: fs } = await supabaseAdmin.from("filiais").select("nome, valor_mensalidade, membros, membros_mercurio");
+    const filial = new Map((fs || []).map((x: any) => [x.nome, x]));
+    const escolas: string[] = [...(cm?.composicao?.escolas || [f.nome, ...f.agrupadas])];
+    const proprios = cm ? itens.filter((i: any) => i.cobranca_id === cm.id) : [];
+    for (const i of proprios) if (!escolas.includes(i.filial)) escolas.push(i.filial);
+    const fixos = cm?.composicao?.fixos || [{ filial: f.nome, membros: cm?.membros_congelados ?? f.membros_calc, valor: cm?.valor_fixo ?? (f.fixo_centavos != null ? f.fixo_centavos / 100 : null) }];
+    const contatos = [];
+    for (const e of escolas) {
+        const { data } = await supabaseAdmin.rpc("cobranca_relatorio_contatos", { p_filiais: [e], p_de: de, p_ate: ate });
+        contatos.push({ escola: e, ...(data || {}) });
     }
-    linhas.push("", "A cobrança das matrículas novas será enviada separadamente.");
+    const [{ data: atalhos }, { data: links }] = await Promise.all([
+        supabaseAdmin.from("painel_resultados_atalhos").select("rotulo, url"),
+        supabaseAdmin.from("painel_resultados_links").select("rotulo, pin_trocar, pin_provisorio").is("revogado_em", null),
+    ]);
+    const url = new Map((atalhos || []).map((x: any) => [x.rotulo, x.url]));
+    const pin = new Map((links || []).map((x: any) => [x.rotulo, x.pin_trocar && x.pin_provisorio ? x.pin_provisorio : null]));
+    const paineis = escolas.filter((e) => url.get(e)).map((e) => ({ escola: e, url: url.get(e), pin: pin.get(e) || null }));
+    const daEscola = itens.filter((i: any) => i.filial === f.nome || f.agrupadas.includes(i.filial));
+    return { cm, proprios, daEscola, fixos, contatos, paineis, filial };
+}
+
+function linhaAluno(i: any): string {
+    const extra = (i.recuperado ? ", reingresso" : "") + (i.ativo === false ? ", já saiu da escola" : "");
+    return `   – ${nomeProprio(i.nome)} (${i.nivel || "?"}, ${dataCurta(i.data_efetiva)}${extra})`;
+}
+
+function mensagemCobranca(f: any, ctx: any, valor: number, competencia: string, de: string, ate: string, pag: any): string {
+    const [ano, mes] = String(competencia).split("-");
+    const L = ["Olá! Tudo bem?", "", `Segue a cobrança de ${MESES[Number(mes) - 1]}/${ano} do trabalho de atendimento e prospecção pelo WhatsApp da Nova Acrópole ${rotuloEscola(f)}.`, ""];
+    const fixos = (ctx.fixos || []).filter((x: any) => x.valor != null);
+    const comissao = ctx.proprios.length > 0;
+    if (f.override) L.push(`*Valor fixo:* ${reais(Math.round(Number(fixos[0]?.valor || 0) * 100))} (valor mensal combinado com a escola).`, "");
+    else if (fixos.length === 1 && !comissao) L.push(`*Valor:* ${reais(Math.round(Number(fixos[0].valor) * 100))} (${fixos[0].membros} membros × R$ 4,96).`, "");
+    else {
+        L.push("*Valor fixo* (R$ 4,96 por membro):");
+        for (const x of fixos) L.push(`• ${curtoEscola(x.filial)}: ${x.membros} membros = ${reais(Math.round(Number(x.valor) * 100))}`);
+        L.push("");
+    }
+    const cs = ctx.contatos.filter((c: any) => Number(c.contatados) > 0);
+    if (cs.length) {
+        const soma = (k: string) => cs.reduce((s: number, c: any) => s + Number(c[k] || 0), 0);
+        L.push(`*Atendimento (${diaMes(de)} a ${diaMes(ate)})*`, `Contatamos ${soma("contatados")} pessoas pelo WhatsApp, e ${soma("responderam")} responderam.`);
+        if (cs.length > 1) for (const c of cs) L.push(`• ${curtoEscola(c.escola)}: ${c.contatados} pessoas contatadas, ${c.responderam} responderam`);
+        if (soma("inscritos") > 0) L.push(`${soma("inscritos")} se inscreveram em atividades da Nova Acrópole depois do contato.`);
+        L.push("");
+    }
+    L.push("*Matrículas*");
+    if (comissao) {
+        L.push("Pessoas que nós atendemos e depois se matricularam. Cobramos 30% da primeira mensalidade de cada uma:");
+        const porEscola = new Map<string, any[]>();
+        for (const i of ctx.proprios) porEscola.set(i.filial, [...(porEscola.get(i.filial) || []), i]);
+        let total = 0;
+        for (const [e, lista] of porEscola) {
+            const mens = Number(ctx.filial.get(e)?.valor_mensalidade || 0);
+            const c = Math.round(lista.length * mens * 30);
+            total += c;
+            L.push(`• ${curtoEscola(e)}: ${lista.length} matrícula${lista.length > 1 ? "s" : ""} × ${reais(Math.round(mens * 100))} × 30% = ${reais(c)}`);
+            for (const i of lista) L.push(linhaAluno(i));
+        }
+        L.push(`Comissão: ${reais(total)}`);
+    } else if (ctx.daEscola.length) {
+        const q = ctx.daEscola.length;
+        L.push(`Neste período, ${q} pessoa${q > 1 ? "s" : ""} que nós atendemos ${q > 1 ? "se matricularam" : "se matriculou"} na escola:`);
+        for (const i of ctx.daEscola) L.push(linhaAluno(i));
+    } else {
+        L.push("Neste período, ainda não houve matrícula de pessoas encaminhadas pelo nosso atendimento.");
+    }
+    L.push("", "Em breve, vamos oferecer também a matrícula e o cadastro feitos diretamente durante o nosso atendimento.", "");
+    L.push(`*Total: ${reais(valor)}*`);
     if (pag) {
-        linhas.push("", `*Pagamento por Pix* (vencimento ${dataBR(pag.vencimento)})`);
-        if (pag.pix_emv) linhas.push("Pix copia e cola:", pag.pix_emv);
-        if (pag.boleto_url) linhas.push("", `${pag.somente_pix ? "QR Code do Pix" : "Boleto"}: ${pag.boleto_url}`);
+        L.push("", `*Pagamento por Pix* (vencimento ${dataBR(pag.vencimento)})`);
+        if (pag.pix_emv) L.push("Pix copia e cola:", pag.pix_emv);
+        if (pag.boleto_url) L.push("", `${pag.somente_pix ? "QR Code do Pix" : "Boleto"}: ${pag.boleto_url}`);
     }
-    linhas.push("", "Qualquer dúvida, estou à disposição.");
-    return linhas.join("\n");
+    if (ctx.paineis.length) {
+        L.push("", "*Acompanhamento*", "Todos os contatos e o resultado de cada conversa estão no painel." +
+            (ctx.paineis.some((p: any) => p.pin) ? " No primeiro acesso com o PIN provisório, o painel pede para você criar o seu próprio PIN." : ""));
+        for (const p of ctx.paineis) {
+            L.push(`• ${curtoEscola(p.escola)}: ${p.url}`, `  PIN: ${p.pin || "o que você já criou no painel"}`);
+        }
+    }
+    L.push("", "Qualquer dúvida, estou à disposição.");
+    return L.join("\n");
 }
 
 function mensagemLembrete(c: any): string {
@@ -100,13 +174,16 @@ async function previa(corpo: any) {
     const escolas = await escolasCobradas();
     const itens = [];
     for (const f of escolas) {
+        const ctx = await contextoMensagem(f, corpo.competencia, corpo.de, corpo.ate);
+        if (ctx.cm && ctx.cm.modulo2_contratado === false) continue; // incluída em outra cobrança ou fora neste mês
+        const valor = ctx.cm && Number(ctx.cm.total) > 0 ? Math.round(Number(ctx.cm.total) * 100) : f.fixo_centavos;
         const rel = await relatorio(f, corpo.de, corpo.ate);
         const { data: ja } = await supabaseAdmin.from("cobrancas_cora").select("id, status, cora_invoice_id")
             .eq("filial", f.nome).eq("competencia", corpo.competencia).eq("tipo", "fixo").eq("ambiente", corpo.ambiente || "producao").maybeSingle();
         itens.push({
-            filial: f.nome, rotulo: rotuloEscola(f), membros: f.membros_calc, valor_centavos: f.fixo_centavos, override: f.override,
+            filial: f.nome, rotulo: rotuloEscola(f), membros: f.membros_calc, valor_centavos: valor, override: f.override,
             cnpj: f.cnpj_cobranca || null, relatorio: rel, ja_gerada: ja || null,
-            mensagem: f.fixo_centavos != null ? mensagemCobranca(f, f.fixo_centavos, rel, corpo.de, corpo.ate, null) : null,
+            mensagem: valor != null ? mensagemCobranca(f, ctx, valor, corpo.competencia, corpo.de, corpo.ate, null) : null,
         });
     }
     return { itens };
@@ -168,11 +245,11 @@ async function gerar(corpo: any, autor: string) {
         }
         const d = r.dados || {};
         const pag = { vencimento: corpo.vencimento, pix_emv: d.pix?.emv || null, boleto_url: d.payment_options?.bank_slip?.url || null, somente_pix: !!corpo.somente_pix || amb === "stage" };
-        const rel = await relatorio(f, corpo.de, corpo.ate);
+        const ctx = await contextoMensagem(f, corpo.competencia, corpo.de, corpo.ate);
         const atual = {
             cora_invoice_id: d.id, status: traduzStatus(d.status) || "OPEN", erro: null,
             linha_digitavel: d.payment_options?.bank_slip?.digitable || null, boleto_url: pag.boleto_url, pix_emv: pag.pix_emv,
-            mensagem: mensagemCobranca(f, valor, rel, corpo.de, corpo.ate, pag), atualizado_em: new Date().toISOString(),
+            mensagem: mensagemCobranca(f, ctx, valor, corpo.competencia, corpo.de, corpo.ate, pag), atualizado_em: new Date().toISOString(),
         };
         await supabaseAdmin.from("cobrancas_cora").update({ ...atual, mensagem_lembrete: mensagemLembrete({ ...linha, ...atual }) }).eq("id", linha.id);
         resultados.push({ filial: f.nome, id: linha.id, invoice: d.id });

@@ -12148,3 +12148,19 @@ PIN definido pelo administrador agora é provisório (`painel_resultados_links.p
 próprio PIN (ação `trocar_pin`: 6 números, sem repetido/sequência, diferente do provisório; derruba as outras
 sessões). Tela: botão "Criar meu PIN" (`trocarPin()`, `js/resultados.js`). PINs provisórios aleatórios gerados para
 os links 2-4 e 6-13; Goiânia II (5) e DMF Goiânia (14) mantiveram os PINs já em uso. Os PINs ficam só com o usuário.
+
+## Cobrança de dezembro/2026 e mensagem completa na tela da Cora (14/12/2026)
+
+Decisões do dono: comissão de 30% só sobre matrículas de pessoas que contatamos até 180 dias antes (cadastro ou
+mesmo telefone com mensagem nossa entregue); Setor Universitário e Alto da Glória fora da cobrança
+(`modulo2_contratado=false`). Dezembro: Jardim América paga o fixo de Setor Oeste, Eldorado e Cidade Jardim e
+TODAS as 15 matrículas (das 5 escolas); total R$ 3.048,64. Ajustado à mão em `cobrancas_mensais`/`cobranca_itens`
+(não clicar "Gerar prévia agora" no mês, que recalcula pela regra antiga) — log `cobranca_ajuste_manual`.
+- `migracao_cobranca_mensagem_completa.sql` (JÁ RODADA): `cobrancas_mensais.composicao` (fixos/escolas de uma
+  cobrança que junta outras) e `painel_resultados_links.pin_provisorio` (só service_role; `painel_definir_pin` grava,
+  `trocar_pin` do painel apaga).
+- `cora-cobranca`: a mensagem (prévia e gerar) tem valor fixo por escola, atendimento por escola
+  (`cobranca_relatorio_contatos`), matrículas (com comissão e alunos na escola que paga; nas outras, só quem se
+  matriculou), "em breve matrícula pelo atendimento", total, Pix e painel com link + PIN. Valor sugerido = total de
+  `cobrancas_mensais` do mês; escola com Módulo 2 desligado no mês sai da prévia. Tela mostra "Ver mensagem".
+- A regra da comissão ainda NÃO está na Edge `cobranca-mensal` (conta por ciclo); ajustar antes de janeiro.
