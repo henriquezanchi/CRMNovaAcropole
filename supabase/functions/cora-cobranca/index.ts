@@ -143,6 +143,43 @@ function mensagemCobranca(f: any, ctx: any, valor: number, competencia: string, 
     return L.join("\n");
 }
 
+// Escolas cujo fixo do mês foi cobrado na conta de outra (composicao.fixos de outra cobrança): mensagem só com os
+// números do trabalho, avisando para qual escola a cobrança foi direcionada (14/12/2026, pedido do dono).
+async function mensagensInformativas(corpo: any) {
+    const { data: cms } = await supabaseAdmin.from("cobrancas_mensais").select("*").eq("mes", corpo.competencia);
+    const [ano, mes] = String(corpo.competencia).split("-");
+    const saida = [];
+    for (const pagadora of cms || []) {
+        for (const fx of pagadora.composicao?.fixos || []) {
+            if (fx.filial === pagadora.filial) continue;
+            const f = { nome: fx.filial, agrupadas: [] as string[], membros_calc: fx.membros, fixo_centavos: null };
+            const ctx: any = await contextoMensagem(f, corpo.competencia, corpo.de, corpo.ate);
+            const c = ctx.contatos[0] || {};
+            const doaEscola = ctx.daEscola.length;
+            const L = ["Olá! Tudo bem?", "",
+                `Segue o resumo de ${MESES[Number(mes) - 1]}/${ano} do trabalho de atendimento e prospecção pelo WhatsApp da Nova Acrópole ${curtoEscola(fx.filial)}.`, ""];
+            if (Number(c.contatados) > 0) {
+                L.push(`*Atendimento (${diaMes(corpo.de)} a ${diaMes(corpo.ate)})*`, `Contatamos ${c.contatados} pessoas pelo WhatsApp, e ${c.responderam} responderam.`);
+                if (Number(c.inscritos) > 0) L.push(`${c.inscritos} se inscreveram em atividades da Nova Acrópole depois do contato.`);
+                L.push("");
+            }
+            L.push("*Matrículas*", doaEscola
+                ? `Neste período, ${doaEscola} pessoa${doaEscola > 1 ? "s" : ""} que nós atendemos ${doaEscola > 1 ? "se matricularam" : "se matriculou"} na escola.`
+                : "Neste período, ainda não houve matrícula de pessoas encaminhadas pelo nosso atendimento.");
+            L.push("", "Em breve, vamos oferecer também a matrícula e o cadastro feitos diretamente durante o nosso atendimento.", "");
+            L.push("*Cobrança*", `A cobrança deste mês foi direcionada à Nova Acrópole ${curtoEscola(pagadora.filial)}. Não há nada a pagar por aqui.`);
+            if (ctx.paineis.length) {
+                const p = ctx.paineis[0];
+                L.push("", "*Acompanhamento*", "Todos os contatos e o resultado de cada conversa estão no painel:", p.url,
+                    p.pin ? `PIN provisório: ${p.pin} (no primeiro acesso, o painel pede para você criar o seu próprio PIN)` : "PIN: o que você já criou no painel");
+            }
+            L.push("", "Qualquer dúvida, estou à disposição.");
+            saida.push({ filial: fx.filial, pagadora: pagadora.filial, mensagem: L.join("\n") });
+        }
+    }
+    return { itens: saida };
+}
+
 function mensagemLembrete(c: any): string {
     const [ano, mes] = String(c.competencia).split("-");
     return [
@@ -335,6 +372,7 @@ Deno.serve(async (req) => {
         const autor = String(corpo.usuario || "Sistema");
         if (corpo.acao === "previa") return json({ ok: true, ...(await previa(corpo)) });
         if (corpo.acao === "gerar") return json({ ok: true, ...(await gerar(corpo, autor)) });
+        if (corpo.acao === "mensagens_informativas") return json({ ok: true, ...(await mensagensInformativas(corpo)) });
         if (corpo.acao === "remontar_mensagens") return json({ ok: true, ...(await remontarMensagens(corpo)) });
         if (corpo.acao === "marcar_enviada") {
             await supabaseAdmin.from("cobrancas_cora").update({ enviada_em: new Date().toISOString() }).eq("id", corpo.id).is("enviada_em", null);

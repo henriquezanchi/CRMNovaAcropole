@@ -4,6 +4,13 @@
 // Gerar e cancelar exigem administrador do CRM (confirmação de senha a cada sessão da página).
 
 let credencialAdminCora = null;
+
+// Número para o wa.me: só dígitos, com o 55 do Brasil quando o cadastro veio só com DDD + número
+// (sem ele, o WhatsApp lê o DDD 62 como código de outro país).
+function telefoneWaCora(n) {
+    const d = String(n || '').replace(/\D/g, '');
+    return d.length === 10 || d.length === 11 ? '55' + d : d;
+}
 let previaCora = null;
 
 async function credencialCora() {
@@ -65,8 +72,10 @@ async function renderizarCobrancasCora() {
             <label>Ambiente<br><select id="coraAmbiente" onchange="listarCobrancasCora()"><option value="producao">Produção (cobrança de verdade)</option><option value="stage">Teste (sem cobrar)</option></select></label>
             <button type="button" class="btn-secondary" onclick="carregarPreviaCora()">Ver prévia do fixo</button>
             <button type="button" class="btn-secondary" onclick="atualizarStatusCora()" title="Consulta a Cora agora">Atualizar pagamentos</button>
+            <button type="button" class="btn-secondary" onclick="carregarInformativasCora()" title="Escolas cujo valor do mês foi cobrado na conta de outra escola">Mensagens das escolas cobradas em outra</button>
         </div>
         <div id="coraPrevia"></div>
+        <div id="coraInformativas"></div>
         <h4 style="margin:22px 0 10px;">Cobranças geradas</h4>
         <div id="coraLista">Carregando…</div>`;
     await listarCobrancasCora();
@@ -152,7 +161,7 @@ async function listarCobrancasCora() {
     </div>`;
     const mesCurto = (comp) => { const [a, m] = String(comp).split('-'); return ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'][Number(m) - 1] + '/' + String(a).slice(2); };
     const cartoes = data.map((c) => {
-        const tel = String(chefe.get(c.filial) || '').replace(/\D/g, '');
+        const tel = telefoneWaCora(chefe.get(c.filial));
         const pago = c.status === 'PAID', cancelada = c.status === 'CANCELLED';
         const lembrete = !pago && !cancelada && c.lembrete_em;
         const wa = (texto) => `https://wa.me/${tel}?text=${encodeURIComponent(texto)}`;
@@ -179,6 +188,32 @@ async function listarCobrancasCora() {
         </div>`;
     }).join('');
     alvo.innerHTML = resumo + `<div class="cora-grade">${cartoes}</div>`;
+}
+
+// Escolas cujo valor do mês foi cobrado na conta de outra: mensagem só com os números do trabalho (14/12/2026).
+async function carregarInformativasCora() {
+    const alvo = document.getElementById('coraInformativas');
+    alvo.innerHTML = 'Montando…';
+    const r = await chamarCobrancaCora({ acao: 'mensagens_informativas', competencia: document.getElementById('coraCompetencia').value,
+        de: document.getElementById('coraDe').value, ate: document.getElementById('coraAte').value }, true);
+    if (!r) { alvo.innerHTML = ''; return; }
+    if (!(r.itens || []).length) { alvo.innerHTML = '<p class="report-sub">Neste mês nenhuma escola teve a cobrança direcionada a outra.</p>'; return; }
+    const { data: fs } = await window.supabaseClient.from('filiais').select('nome, whatsapp_chefe_numero, whatsapp_economia');
+    const tel = new Map((fs || []).map((f) => [f.nome, telefoneWaCora(f.whatsapp_economia || f.whatsapp_chefe_numero)]));
+    window.__informativasCora = r.itens;
+    alvo.innerHTML = `<h4 style="margin:22px 0 10px;">Escolas com a cobrança direcionada a outra (só os números)</h4><div class="cora-grade">${r.itens.map((it, i) => {
+        const t = tel.get(it.filial);
+        return `<div class="cora-cartao">
+            <div class="cora-topo"><div class="cora-escola">${escapeHTML(String(it.filial).replace(/^Goiânia - /, ''))}</div></div>
+            <div class="cora-info">Cobrança direcionada a ${escapeHTML(String(it.pagadora).replace(/^Goiânia - /, ''))}</div>
+            <div class="cora-dica">${t ? 'Vai para o secretário de economia ou, sem ele, o chefe da filial' : 'Sem WhatsApp de economia nem do chefe (Gerenciar Filiais)'}</div>
+            <details><summary style="cursor:pointer;font-size:12px;">Ver mensagem</summary><pre style="white-space:pre-wrap;font-size:12px;background:#f8fafc;padding:10px;border-radius:6px;">${escapeHTML(it.mensagem)}</pre></details>
+            <div class="cora-acoes">
+                ${t ? `<a class="btn-primary" target="_blank" rel="noopener" href="https://wa.me/${t}?text=${encodeURIComponent(it.mensagem)}"><i class="fa-brands fa-whatsapp"></i> Enviar</a>` : ''}
+                <button type="button" class="cora-icone" title="Copiar mensagem" onclick="navigator.clipboard.writeText(window.__informativasCora[${i}].mensagem).then(() => avisar('Mensagem copiada.'))"><i class="fa-regular fa-copy"></i></button>
+            </div>
+        </div>`;
+    }).join('')}</div>`;
 }
 
 // Abriu o WhatsApp com a mensagem: pergunta (sem bloquear) se pode marcar como enviada.
