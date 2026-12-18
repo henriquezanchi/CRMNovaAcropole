@@ -754,41 +754,60 @@ function paramsDoModelo(nome: string, c: any, lead: any, filialPrep: string, eve
     return [nomeLead];
 }
 
-// Trava de pagamento (12/11/2026): em 11/11 a Meta recusou TODOS os modelos a partir das 13:34
-// com o erro 131042 (problema de pagamento da conta) e a campanha seguiu tentando até as 20h.
-// Se o último modelo com resultado final falhou com 131042, só sai um envio de teste a cada
-// 30 min; o resto volta para a fila. Quando um passar, os envios voltam sozinhos.
-const ERRO_PAGAMENTO = "131042";
-const MINUTOS_TESTE_PAGAMENTO = 10;
+// Trava de pagamento (12/11/2026, refeita em 18/12/2026): quando a Meta recusa os modelos com o erro
+// 131042 (pagamento pendente), o estado de cada número fica em `whatsapp_pagamento`, gravado por
+// gatilho em mensagens_whatsapp (migracao_whatsapp_pagamento_trava.sql). Com o número bloqueado, só
+// sai um envio de teste a cada 30 min; o resto volta para a fila. Quando um modelo é entregue, o
+// gatilho libera o número e os envios voltam sozinhos. Sem conseguir ler o estado, não envia.
+const MINUTOS_TESTE_PAGAMENTO = 30;
 async function estadoPagamento(phoneId = PHONE_ID_AGENCIA): Promise<{ bloqueado: boolean; podeTestar: boolean }> {
-    // Último resultado que diz algo sobre a CONTA: entrega, ou falha por pagamento. Falhas de um
-    // número só (sem WhatsApp, 131026; ecossistema, 131049) não contam — em 11/11 a última falha foi
-    // 131026 e escondeu o 131042 logo antes.
-    const { data: recentes } = await doNumero(supabaseAdmin.from("mensagens_whatsapp").select("wa_status, wa_status_erro")
-        .eq("direcao", "saida").eq("tipo", "template").in("wa_status", ["entregue", "lido", "falhou"]), phoneId)
-        .order("criado_em", { ascending: false }).limit(30);
-    const ultimo = (recentes || []).find((m: any) => m.wa_status !== "falhou" || JSON.stringify(m.wa_status_erro || "").includes(ERRO_PAGAMENTO));
-    const bloqueado = !!ultimo && ultimo.wa_status === "falhou";
-    if (!bloqueado) return { bloqueado: false, podeTestar: true };
-    const { count: testesRecentes } = await doNumero(supabaseAdmin.from("mensagens_whatsapp").select("id", { count: "exact", head: true })
-        .eq("direcao", "saida").eq("tipo", "template").gte("criado_em", new Date(Date.now() - MINUTOS_TESTE_PAGAMENTO * 60_000).toISOString()), phoneId);
-    return { bloqueado: true, podeTestar: !testesRecentes };
+    const { data, error } = await supabaseAdmin.from("whatsapp_pagamento").select("bloqueado, proximo_teste_em").eq("phone_number_id", phoneId).maybeSingle();
+    if (error) { console.warn("estado de pagamento:", error.message); return { bloqueado: true, podeTestar: false }; }
+    if (!data?.bloqueado) return { bloqueado: false, podeTestar: true };
+    return { bloqueado: true, podeTestar: !data.proximo_teste_em || new Date(data.proximo_teste_em).getTime() <= Date.now() };
 }
-async function avisarPagamento(bloqueado: boolean) {
-    const acao = bloqueado ? "whatsapp_pagamento_bloqueado" : "whatsapp_pagamento_liberado";
-    const { data: ult } = await supabaseAdmin.from("log_atividade").select("acao, criado_em")
-        .in("acao", ["whatsapp_pagamento_bloqueado", "whatsapp_pagamento_liberado"]).order("criado_em", { ascending: false }).limit(1).maybeSingle();
-    if (bloqueado ? (ult?.acao === acao && Date.now() - new Date(ult.criado_em).getTime() < 6 * 3600_000) : ult?.acao !== "whatsapp_pagamento_bloqueado") return;
-    await supabaseAdmin.from("log_atividade").insert({ filial: "GLOBAL", acao, autor: "Campanhas WhatsApp", pessoa_ids: [], detalhes: {} });
-    const texto = bloqueado
-        ? "⚠️ Campanhas do WhatsApp PARADAS: a Meta está recusando os modelos por problema de pagamento da conta (erro 131042). Regularize em business.facebook.com > Cobrança. Vou testar um envio a cada 10 min e retomo sozinho quando passar."
-        : "✅ Campanhas do WhatsApp retomadas: os modelos voltaram a ser entregues (problema de pagamento resolvido).";
+async function avisarAdmin(texto: string) {
+    // CallMeBot primeiro: não depende da conta da Meta, que é justamente o que está parado.
+    const fone = Deno.env.get("CALLMEBOT_PHONE"), chave = Deno.env.get("CALLMEBOT_APIKEY");
+    if (fone && chave) {
+        try {
+            const r = await fetch(`https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(fone)}&text=${encodeURIComponent(texto)}&apikey=${encodeURIComponent(chave)}`, { signal: AbortSignal.timeout(10000) });
+            await r.body?.cancel();
+            if (r.ok) return;
+        } catch (e) { console.warn("CallMeBot:", String(e)); }
+    }
     try {
-        await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/lembrete-scraper`, {
+        const r = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/lembrete-scraper`, {
             method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}` },
             body: JSON.stringify({ texto }),
         });
+        await r.body?.cancel();
     } catch (e) { console.warn("aviso de pagamento não enviado:", e); }
+}
+// Avisa o administrador quando um número para ou volta (uma vez por mudança). Quando o número da
+// agência volta, manda os parabéns do dia que ficaram esperando.
+async function avisarPagamento() {
+    const { data: linhas, error } = await supabaseAdmin.from("whatsapp_pagamento").select("phone_number_id, bloqueado, avisado");
+    if (error || !linhas?.length) return;
+    const mudou = linhas.filter((l: any) => l.avisado !== l.bloqueado && (l.bloqueado || l.avisado !== null));
+    const semAviso = linhas.filter((l: any) => l.avisado === null && !l.bloqueado);
+    for (const l of [...mudou, ...semAviso]) await supabaseAdmin.from("whatsapp_pagamento").update({ avisado: l.bloqueado }).eq("phone_number_id", l.phone_number_id);
+    if (!mudou.length) return;
+    const { data: saude } = await supabaseAdmin.from("whatsapp_saude_conta").select("phone_number_id, numero").in("phone_number_id", mudou.map((l: any) => l.phone_number_id)).order("verificado_em", { ascending: false }).limit(50);
+    const nome = (id: string) => (saude || []).find((x: any) => x.phone_number_id === id)?.numero || id;
+    const parados = mudou.filter((l: any) => l.bloqueado).map((l: any) => nome(l.phone_number_id));
+    const voltaram = mudou.filter((l: any) => !l.bloqueado).map((l: any) => nome(l.phone_number_id));
+    for (const l of mudou) await supabaseAdmin.from("log_atividade").insert({ filial: "GLOBAL", acao: l.bloqueado ? "whatsapp_pagamento_bloqueado" : "whatsapp_pagamento_liberado", autor: "Campanhas WhatsApp", pessoa_ids: [], detalhes: { numero: nome(l.phone_number_id) } });
+    if (parados.length) await avisarAdmin(`⚠️ WhatsApp PARADO por pagamento pendente na Meta (erro 131042): ${parados.join(", ")}. Convites e parabéns ficam esperando. Regularize em business.facebook.com > Cobrança. Testo um envio a cada ${MINUTOS_TESTE_PAGAMENTO} min e retomo sozinho quando passar.`);
+    if (voltaram.length) await avisarAdmin(`✅ WhatsApp voltou a entregar: ${voltaram.join(", ")}. Convites e parabéns retomados.`);
+    if (mudou.some((l: any) => !l.bloqueado && l.phone_number_id === PHONE_ID_AGENCIA)) {
+        const hora = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "America/Sao_Paulo", hour: "2-digit", hour12: false }).format(new Date()));
+        if (hora >= 8 && hora < 20) {
+            fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/parabenizar-aniversariantes`, {
+                method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}` }, body: "{}",
+            }).then((r) => r.body?.cancel()).catch((e) => console.warn("parabéns após liberar:", e));
+        }
+    }
 }
 
 // Falha temporária na Meta (pagamento 131042, limite 130429/131056) não pode tirar a pessoa da campanha (23/11/2026):
@@ -802,13 +821,13 @@ async function enviar() {
     const { data: itens, error } = await supabaseAdmin.rpc("campanha_assumir_envios", { p_limite: 3 });
     if (error) throw new Error("falha_assumir: " + error.message);
     const resultados: any[] = [];
+    await avisarPagamento().catch((e) => console.warn("avisarPagamento:", e));
     if (!itens?.length) return resultados;
     const pool = await numerosDoPool({ contagens: true });
     const agencia = pool[0];
     const qualidade = agencia.qualidade; // 2ª tentativa segue a qualidade do número da agência
     const campanhas = new Map<number, any>();
     const vagasPorCampanha = new Map<number, any>();
-    await avisarPagamento(agencia.pagamento.bloqueado);
     // Com pagamento bloqueado num número, só 1 envio de teste por vez sai por ele.
     const testeLiberado = new Map(pool.map((n) => [n.id, n.pagamento.podeTestar]));
     const tetoTotal = await tetoTotalCampanhas();
@@ -957,7 +976,16 @@ async function enviar() {
             }
             continue;
         }
-        if (numero.pagamento.bloqueado) testeLiberado.set(numero.id, false); // este é o envio de teste por esse número
+        if (numero.pagamento.bloqueado) {
+            // Este é o envio de teste do número: reserva no banco (uma por vez, mesmo com rodadas simultâneas).
+            testeLiberado.set(numero.id, false);
+            const { data: reservou } = await supabaseAdmin.rpc("whatsapp_pagamento_reservar_teste", { p_phone: numero.id });
+            if (!reservou) {
+                await supabaseAdmin.from("campanha_fila").update({ status: "pendente", agendado_para: new Date(Date.now() + MINUTOS_TESTE_PAGAMENTO * 60_000).toISOString() }).eq("id", it.id);
+                resultados.push({ id: it.id, status: "adiado_pagamento" });
+                continue;
+            }
+        }
         const corpo = (c.config?.corpos || {})[modelo] as string | undefined;
         const preview = corpo ? corpo.replace(/\{\{(\d+)\}\}/g, (_: string, n: string) => params[Number(n) - 1] ?? "") : `[Modelo ${modelo}] ${params.join(" | ")}`;
         // Horário de ANTES da chamada: com o servidor lento a chamada pode levar

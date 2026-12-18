@@ -85,6 +85,14 @@ Deno.serve(async (req) => {
         return json({ ok: true, aniversariantes: ids.length, alvos: alvos.map((l) => ({ nome: l.pessoaNome, filial: l.filial, params: montar(l) })), pulados });
     }
 
+    // Pagamento pendente na Meta (erro 131042, 18/12/2026): os parabéns esperam. Quando o número volta a
+    // entregar, a rotina das campanhas chama esta função de novo no mesmo dia (whatsapp_pagamento).
+    const { data: pag, error: erroPag } = await supabaseAdmin.from("whatsapp_pagamento").select("bloqueado")
+        .eq("phone_number_id", Deno.env.get("WHATSAPP_PHONE_NUMBER_ID_DEFAULT") || "").maybeSingle();
+    if (erroPag || pag?.bloqueado) {
+        return json({ ok: true, adiado: "pagamento pendente na Meta", aniversariantes: ids.length, esperando: alvos.length, enviados: 0 });
+    }
+
     const url = `${Deno.env.get("SUPABASE_URL")}/functions/v1/whatsapp-send`;
     const { data: campanhaAniv } = await supabaseAdmin.from("campanhas_whatsapp").select("id").eq("slug", "aniversario-relacionamento").eq("ativa", true).maybeSingle();
     let enviados = 0;

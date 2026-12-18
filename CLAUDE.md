@@ -12164,3 +12164,18 @@ TODAS as 15 matrículas (das 5 escolas); total R$ 3.048,64. Ajustado à mão em 
   matriculou), "em breve matrícula pelo atendimento", total, Pix e painel com link + PIN. Valor sugerido = total de
   `cobrancas_mensais` do mês; escola com Módulo 2 desligado no mês sai da prévia. Tela mostra "Ver mensagem".
 - A regra da comissão ainda NÃO está na Edge `cobranca-mensal` (conta por ciclo); ajustar antes de janeiro.
+
+## Trava de pagamento do WhatsApp (18/12/2026)
+
+De 12 a 18/12 a Meta recusou todos os modelos com o erro 131042 (pagamento pendente), nos 3 números. A trava antiga
+(campanha-whatsapp, 1 teste a cada 10 min por número, estado recalculado a cada rodada) deixava passar ~200
+falhas/dia, liberava por engano quando a consulta falhava e não segurava os parabéns (perdidos).
+- `migracao_whatsapp_pagamento_trava.sql` (JÁ RODADA): tabela `whatsapp_pagamento` (1 linha por número). Gatilho
+  `whatsapp_pagamento_estado` em `mensagens_whatsapp`: modelo que falha com 131042 bloqueia o número; modelo
+  enviado depois da última falha e entregue/lido libera. `whatsapp_pagamento_reservar_teste(phone)` reserva o envio
+  de teste (1 a cada 30 min por número).
+- `campanha-whatsapp`: lê o estado da tabela (sem conseguir ler, não envia); com o número bloqueado só sai o teste
+  reservado, o resto volta para a fila. `avisarPagamento()` avisa o admin a cada mudança (CallMeBot primeiro, porque
+  o número do CRM é o que está parado) e, quando a agência volta, chama `parabenizar-aniversariantes`.
+- `parabenizar-aniversariantes`: com a agência bloqueada não envia (`adiado`); sai quando o número voltar, no mesmo dia.
+- Não coberto: `portal-disparo`/`portal-responder` (têm tratamento próprio do 131042) e envios manuais.
