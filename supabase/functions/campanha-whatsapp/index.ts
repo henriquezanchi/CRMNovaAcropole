@@ -171,6 +171,19 @@ type NumeroPool = {
 
 const chaveModelo = (nome: string, idioma: string | null | undefined) => `${nome}|${idioma || "pt_BR"}`;
 
+// Modelos aprovados na conta da agência, guardados por 15 min (só consultado quando há teste A/B).
+let cacheAgencia: { em: number; modelos: Set<string> } | null = null;
+async function aprovadoNaAgencia(nome: string, idioma: string | null | undefined): Promise<boolean> {
+    try {
+        if (!cacheAgencia || Date.now() - cacheAgencia.em > 15 * 60_000) {
+            const waba = String(Deno.env.get("WHATSAPP_WABA_ID") || "").split(",").filter(Boolean)[0];
+            if (!waba) return false;
+            cacheAgencia = { em: Date.now(), modelos: await modelosAprovados(waba, Deno.env.get("WHATSAPP_TOKEN") || "") };
+        }
+        return cacheAgencia.modelos.has(chaveModelo(nome, idioma));
+    } catch (e) { console.warn("aprovadoNaAgencia:", String((e as Error).message || e)); return false; }
+}
+
 async function modelosAprovados(waba: string, token: string): Promise<Set<string>> {
     const aprovados = new Set<string>();
     let url = `https://graph.facebook.com/${GRAPH_VERSION}/${waba}/message_templates?fields=name,language,status&limit=200`;
@@ -738,7 +751,7 @@ function descreverEvento(ev: { evento: string; tipo: string | null } | null): { 
 function paramsDoModelo(nome: string, c: any, lead: any, filialPrep: string, eventoPresente: { evento: string; tipo: string | null } | null = null): string[] {
     const nomeLead = primeiroNome(lead);
     if (nome === "convite_palestra") return [nomeLead, c.atendente, filialPrep, c.evento_com_artigo, c.evento_data_curta];
-    if (nome === "contato_inicial") return [nomeLead, c.atendente, filialPrep];
+    if (/^contato_inicial/.test(nome)) return [nomeLead, c.atendente, filialPrep];
     if (nome === "resgate_lead_evento") return [nomeLead];
     if (/^contato_ulisses/.test(nome) && c.config?.evento_de && c.config?.evento_nome) {
         // Pós-evento (16/11/2026): o evento é o da campanha, não o último do histórico.
@@ -949,6 +962,10 @@ async function enviar() {
         if (!params.length && c.config?.template_fallback && it.tipo === "convite") {
             // Campanha contínua (29/11/2026): sem evento para citar, apresentação geral (contato_inicial).
             modelo = c.config.template_fallback;
+            // Teste A/B da apresentação (18/12/2026): metade recebe o modelo novo, com pergunta e botões
+            // (config.template_fallback_b), desde que ele já esteja aprovado na conta da agência.
+            const b = c.config.template_fallback_b;
+            if (b && Number(String(it.pessoaIdentificador).replace(/\D/g, "").slice(-1) || 1) % 2 === 0 && await aprovadoNaAgencia(b, c.template_idioma)) modelo = b;
             params = paramsDoModelo(modelo, c, lead, filialPrep, null);
         }
         if (!params.length) { await finalizar("pulado", { motivo: "sem presença confirmada nem inscrição recente para o modelo" }); continue; }

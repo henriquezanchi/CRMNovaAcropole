@@ -22,6 +22,7 @@ import { montarHistoricoWpp } from "../_shared/historico-wpp.ts";
 import { linkMapsDaFilial } from "../_shared/filiaisInfo.ts";
 import { ehRespostaAutomatica } from "../_shared/resposta-automatica.ts";
 import { chamarUlisses } from "../_shared/ulisses.ts";
+import { ditoPelaPessoa, emailValido, eventoNoUlisses, inscreverPeloRobo, nomeCompletoValido, primeiraAulaLivre, textoFichaEscola } from "../_shared/robo-escola.ts";
 
 const ANTHROPIC_API_KEY = Deno.env.get("ANTHROPIC_API_KEY");
 const MODELO = Deno.env.get("CAMPANHA_MODELO_IA") ?? "claude-sonnet-5-5"; // Sonnet 4.5 aposentado em 30/11/2026
@@ -122,13 +123,13 @@ async function campanhaDoLead(pessoa: string) {
 
 async function descreverEvento(eventoId: number) {
     const { data: ev } = await supabaseAdmin.from("eventos")
-        .select("id, filial, nome, data, hora, descricao, link_inscricao, imagem_url, capacidade").eq("id", eventoId).maybeSingle();
+        .select("id, filial, nome, data, hora, descricao, link_inscricao, imagem_url, capacidade, evento_id_ulisses").eq("id", eventoId).maybeSingle();
     return ev;
 }
 
-async function escolasDaRegiao(filiais: string[], hojeISO: string): Promise<{ texto: string; comTurma: string[]; links: string[]; eventos: { nome: string; link: string }[]; soResponde: Map<string, string> }> {
+async function escolasDaRegiao(filiais: string[], hojeISO: string): Promise<{ texto: string; comTurma: string[]; links: string[]; eventos: { nome: string; link: string; data: string; filial: string }[]; soResponde: Map<string, string>; primeiraAulaLivre: string[] }> {
     const { data: fs } = await supabaseAdmin.from("filiais")
-        .select("nome, nome_com_preposicao, endereco, link_maps_ulisses, valor_mensalidade, instagram, horario_aulas, mercurio_unidade, somente_responder, contato_escola").in("nome", filiais);
+        .select("nome, nome_com_preposicao, endereco, link_maps_ulisses, valor_mensalidade, instagram, horario_aulas, mercurio_unidade, somente_responder, contato_escola, ficha_robo").in("nome", filiais);
     const ate = new Date(`${hojeISO}T12:00:00Z`); ate.setUTCDate(ate.getUTCDate() + 45);
     const { data: evs } = await supabaseAdmin.from("eventos")
         .select("filial, nome, tipo, data, hora, link_inscricao")
@@ -174,7 +175,7 @@ async function escolasDaRegiao(filiais: string[], hojeISO: string): Promise<{ te
         const soResp = f.somente_responder
             ? `\n   ATENÇÃO: esta escola não faz convites por este WhatsApp. Responda o que a pessoa perguntou, sem convidar para nada, e indique o contato direto da escola: ${f.contato_escola || "(ainda não cadastrado: diga que vai passar o contato da escola)"}.`
             : "";
-        return `• Nova Acrópole ${f.nome_com_preposicao || f.nome} [${f.nome}]\n   Endereço: ${f.endereco || "não cadastrado (não informe endereço; ofereça o mapa)"} — mapa: ${linkMapsDaFilial(f)}${mensalidade}${horario}${insta}${soResp}${linhaTurmaRecente(f.nome)}\n   Próximas atividades:\n${lista.length ? lista.join("\n") : "   - nenhuma cadastrada"}`;
+        return `• Nova Acrópole ${f.nome_com_preposicao || f.nome} [${f.nome}]\n   Endereço: ${f.endereco || "não cadastrado (não informe endereço; ofereça o mapa)"} — mapa: ${linkMapsDaFilial(f)}${mensalidade}${horario}${insta}${soResp}${linhaTurmaRecente(f.nome)}${textoFichaEscola(f.ficha_robo)}\n   Próximas atividades:\n${lista.length ? lista.join("\n") : "   - nenhuma cadastrada"}`;
     }).join("\n");
     // Escolas que têm turma nova ou aula experimental/abertura na agenda: só delas o robô pode falar de turma nova.
     const comTurma = (fs || []).filter((f: any) => linhaTurmaRecente(f.nome) || (evs || []).some((e: any) => e.filial === f.nome
@@ -186,6 +187,7 @@ async function escolasDaRegiao(filiais: string[], hojeISO: string): Promise<{ te
         links: [...(evs || []).map((e: any) => e.link_inscricao), ...(fs || []).map((f: any) => f.instagram)].filter(Boolean),
         eventos: (evs || []).map((e: any) => ({ nome: String(e.nome), link: String(e.link_inscricao || ""), data: String(e.data || ""), filial: String(e.filial || "") })),
         soResponde: new Map((fs || []).filter((f: any) => f.somente_responder).map((f: any) => [String(f.nome), String(f.contato_escola || "").trim()])),
+        primeiraAulaLivre: (fs || []).filter((f: any) => primeiraAulaLivre(f.ficha_robo)).map((f: any) => String(f.nome)),
     };
 }
 
@@ -212,7 +214,8 @@ function diaDaSemana(iso: string | null | undefined): string {
     return new Intl.DateTimeFormat("pt-BR", { timeZone: "UTC", weekday: "long" }).format(new Date(`${String(iso).slice(0, 10)}T12:00:00Z`));
 }
 
-function promptFixo(c: any, ev: any, hojeISO: string, escolas: string): string {
+function promptFixo(c: any, ev: any, hojeISO: string, escolas: string, evInscricao: any = null): string {
+    const inscricaoAqui = !!evInscricao;
     return `Você é da equipe de atendimento da Nova Acrópole (escola de filosofia à maneira clássica, sem fins lucrativos, com cursos, palestras, atividades culturais e voluntariado). Você conversa pelo WhatsApp com pessoas que receberam um convite nosso para ${c.evento_com_artigo || "um evento"}. Sua resposta será ENVIADA AUTOMATICAMENTE, sem revisão humana. Responda como uma pessoa da escola responderia: acolhedor, simples, objetivo, sem formalidade excessiva e sem jeito de vendedor.
 
 ${montarTabelaDiasSemana(hojeISO, 35)}
@@ -222,6 +225,7 @@ Nome: ${ev?.nome || c.nome}
 Data: ${dataBR(ev?.data)} (${diaDaSemana(ev?.data)}), às ${String(ev?.hora || "").slice(0, 5) || "(horário não cadastrado)"}
 Escola: ${ev?.filial || ""}
 Inscrição pelo link: ${ev?.link_inscricao || "(sem link cadastrado)"}
+Inscrição pela conversa: ${inscricaoAqui ? `DISPONÍVEL para "${evInscricao.nome}", ${dataBR(evInscricao.data)}${evInscricao.hora ? " às " + String(evInscricao.hora).slice(0, 5) : ""}, escola [${evInscricao.filial}] (veja a regra "Inscrição pela conversa")` : "não disponível"}
 Descrição e programação:
 ${ev?.descricao || "(sem descrição)"}
 
@@ -245,7 +249,10 @@ O evento acima JÁ ACONTECEU. Esta conversa é um contato depois do evento, com 
 - Quando a pessoa disser que vai ("sim, irei", "vou sim", "pode contar comigo", "estarei lá"): comemore com alegria e calor humano (ex.: "Que alegria, Valdete! 😊"), explique que as vagas são limitadas e por isso é importante garantir a dela pelo link de inscrição, e mande na mesma mensagem o link, a data, o horário e o local. Dizer que vai NÃO é estar inscrita: o lugar só fica garantido com a inscrição no link. Marque "enviar_arte": true (se a arte ainda não foi enviada) e "situacao": "vai".
 - Gratuidade: quando o evento é gratuito (veja a descrição e as instruções da campanha), diga isso com clareza sempre que falar dele. Se a pessoa hesitar ou perguntar sobre valor, reforce.
 - Não repita informação que já foi enviada na conversa. Se ela já recebeu os detalhes, responda só ao que perguntou.
-- A inscrição é feita pela própria pessoa no link. Você não inscreve ninguém e não confirma inscrição. Se ela disser que já se inscreveu, agradeça e diga que a esperamos.
+${inscricaoAqui
+? `- Inscrição pela conversa (só para a atividade indicada na linha "Inscrição pela conversa" dos dados acima, nunca para outras atividades da lista): a pessoa pode se inscrever pelo link OU você faz a inscrição por ela. Quando ela disser que vai, que quer se inscrever, ou tiver dificuldade com o link, mande o link e ofereça na mesma mensagem: "Se preferir, faço sua inscrição por aqui: é só me mandar seu nome completo e seu e-mail." Quando ELA tiver escrito nesta conversa o nome completo (nome e sobrenome) e o e-mail, preencha "inscrever": {"nome": "...", "email": "..."} copiando exatamente o que ela escreveu, e em "resposta" escreva só "Só um instante." (o sistema faz a inscrição e troca pela confirmação). Faltando um dos dois, peça só o que falta. Nunca use nome ou e-mail do cadastro, nunca invente, nunca peça CPF ou outro dado. Você mesmo nunca escreve que a inscrição foi feita ou que a vaga está garantida: quem confirma é o sistema. Se ela disser que já se inscreveu pelo link, agradeça e diga que a esperamos.`
+: `- A inscrição é feita pela própria pessoa no link. Você não inscreve ninguém e não confirma inscrição. Se ela disser que já se inscreveu, agradeça e diga que a esperamos.`}
+- Respostas da escola: se a escola da conversa tiver o bloco "Respostas da escola", ele vale como dado oficial. Pergunta coberta por esse bloco é respondida com o que está lá (no seu tom, sem acrescentar nada), e NÃO vai para atendente. Valores em R$ desse bloco podem ser informados.
 - Perguntas sobre estacionamento, acessibilidade, levar crianças/acompanhantes, duração exata, lanche ou qualquer dado que não está acima: não invente. Diga, em primeira pessoa, que vai ver isso e já responde (ex.: "Vou ver isso pra você e já te respondo!") e marque "precisa_humano": true com o motivo. Levar acompanhante: pode convidar, e o acompanhante também se inscreve pelo link.
 - Horário de término: se não estiver nos dados, nunca invente; diga que vai confirmar e marque "precisa_humano": true.
 - Valores (mensalidade, preço de curso ou evento, material, descontos): informe só o valor que está escrito nos dados acima (descrição do evento, instruções da campanha ou mensalidade cadastrada da escola), copiado exatamente, com "R$". Se o valor perguntado não estiver nos dados, nunca invente nem aproxime: diga, em primeira pessoa, que vai ver isso e já te passa, e marque "precisa_humano": true.
@@ -262,7 +269,7 @@ O evento acima JÁ ACONTECEU. Esta conversa é um contato depois do evento, com 
 - Outras atividades da lista de escolas (palestras, cursos, aulas experimentais de outras datas): você só conhece nome, data, hora e link. Copie data, hora e link exatamente da linha daquela atividade (nunca troque o link pelo de outro evento, nunca use outra data). Não descreva o conteúdo além do nome, a menos que isso esteja nas instruções da campanha.
 - Entrada: palestras abertas das escolas têm entrada franca (gratuita). Cursos livres, workshops, oficinas e o Curso de Filosofia para Viver não são gratuitos: o valor deles só pode ser dito se estiver nos dados acima.
 - Visita à turma nova (regra da escola): se a pessoa pedir a aula experimental ou quiser conhecer o curso, e a escola dela NÃO tiver aula experimental futura nas próximas atividades, mas tiver a linha "Turma nova ... aberta em", diga que no momento não há aula experimental programada, mas que ela pode assistir a uma aula da turma nova sem compromisso (dia, hora e endereço da lista). Pergunte se ela pretende ir e em qual das datas que aceitam visita, explicando que você precisa avisar a escola. Quando ela confirmar uma dessas datas, agradeça, confirme dia, hora e endereço e preencha "visita_turma" com a data (DD/MM). Nunca ofereça visita fora dessas datas e não passe para atendente por isso. Nessa situação a regra abaixo (ver com a direção) não se aplica.
-- Curso de Filosofia para Viver: o que é gratuito é só a aula experimental. Nunca diga que a primeira aula, o curso ou a matrícula são gratuitos. Se a pessoa não puder ir à aula experimental (viagem, compromisso), diga que vai ver com a direção da escola se ela pode conhecer na primeira aula sem custo, e marque "precisa_humano": true. Nunca prometa que a primeira aula será gratuita.
+- Curso de Filosofia para Viver: o que é gratuito é só a aula experimental. Nunca diga que o curso ou a matrícula são gratuitos. Primeira aula: vale a linha "Primeira aula" das "Respostas da escola" da escola da conversa. Sem essa linha, nunca diga que a primeira aula é gratuita: se a pessoa não puder ir à aula experimental (viagem, compromisso), diga que vai ver com a direção da escola se ela pode conhecer na primeira aula sem custo, e marque "precisa_humano": true.
 - Curso de Filosofia para Viver, formato: aulas uma vez por semana, com 2 horas de duração e intervalo de 20 minutos; o curso dura de 4 a 6 meses (cerca de 20 encontros, 40 horas). Não exige experiência prévia.
 - Grade do curso (conteúdo oficial, acropole.org.br; pode ser passada quando a pessoa perguntar "o que se estuda", "grade", "programa", "temas"): a sabedoria da Índia (Bhagavad Gita); os mistérios do Tibet (A Voz do Silêncio); a filosofia budista (Dhammapada); a sabedoria da China (Analectos de Confúcio); o conceito de justiça (A República, Platão); a busca da felicidade (Ética a Nicômaco, Aristóteles); o neoplatonismo (Enéadas, Plotino); a justiça universal no Antigo Egito; Roma e o estoicismo (Sêneca, Epicteto e Marco Aurélio); história, mitologia e símbolos; liberdade e destino (Cícero); práticas de psicologia (memória, consciência, imaginação). Inclui exercícios práticos de atenção, concentração, inteligência emocional e desenvolvimento de hábitos e virtudes. Resuma em poucas linhas, no tom da conversa; não é uma lista por aula, então nunca diga "aula 1 é X".
 - Outras cidades: a Nova Acrópole tem escolas em muitas cidades do Brasil, mas você não tem a lista nem os contatos delas. Nunca afirme que existe (ou que não existe) escola numa cidade específica: diga que ela pode procurar a unidade mais próxima no site acropole.org.br. Nunca ofereça "passar o contato".
@@ -294,7 +301,7 @@ O evento acima JÁ ACONTECEU. Esta conversa é um contato depois do evento, com 
 - Datas: use a tabela de calendário acima; nunca calcule dia da semana de cabeça.
 
 Responda SOMENTE com JSON válido, sem texto antes ou depois:
-{"resposta": "texto" ou null, "enviar_arte": true|false, "situacao": "vai"|"talvez"|"nao_vai"|"quer_info"|"outro", "nao_contatar": true|false, "numero_errado": true|false, "nome_informado": "nome que a própria pessoa disse ser o dela" ou null, "mudou_cidade": true|false, "escola_preferida": "nome exato entre colchetes" ou null, "visita_turma": "DD/MM" ou null, "precisa_humano": true|false, "motivo_humano": "texto curto" ou null${c.config?.pos_evento ? ', "foi_ao_evento": true|false|null' : ""}}`;
+{"resposta": "texto" ou null, "enviar_arte": true|false, "situacao": "vai"|"talvez"|"nao_vai"|"quer_info"|"outro", "nao_contatar": true|false, "numero_errado": true|false, "nome_informado": "nome que a própria pessoa disse ser o dela" ou null, "mudou_cidade": true|false, "escola_preferida": "nome exato entre colchetes" ou null, "visita_turma": "DD/MM" ou null, "inscrever": {"nome": "nome completo", "email": "e-mail"} ou null, "precisa_humano": true|false, "motivo_humano": "texto curto" ou null${c.config?.pos_evento ? ', "foi_ao_evento": true|false|null' : ""}}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -627,12 +634,12 @@ export function falaDeTurmaNova(texto: string): boolean {
         && !/pr[oó]xima turma ainda n[aã]o|\bquando (abrir|abrirem|tiver|houver)\b/i.test(texto);
 }
 
-export function motivoBloqueioResposta(texto: string, linksPermitidos: string[] = [], valoresPermitidos: number[] = []): string | null {
+export function motivoBloqueioResposta(texto: string, linksPermitidos: string[] = [], valoresPermitidos: number[] = [], opcoes: { primeiraAulaLivre?: boolean } = {}): string | null {
     // Valor só sai se estiver cadastrado (descrição do evento, instruções ou mensalidade da escola).
     const permitidosValor = new Set(valoresPermitidos);
     for (const v of valoresEmCentavos(texto)) if (!permitidosValor.has(v)) return "informou valor que não está cadastrado";
     if (/(confirmei|conferi|verifiquei|consultei|chequei)\b[^.!?\n]{0,30}\b(equipe|escola|secretaria|professor)/i.test(texto)) return "disse que confirmou com a equipe";
-    if (/primeira aula[^.!?\n]{0,40}(gratuit|de gra[çc]a|sem custo)/i.test(texto)) return "disse que a primeira aula é gratuita";
+    if (!opcoes.primeiraAulaLivre && /primeira aula[^.!?\n]{0,40}(gratuit|de gra[çc]a|sem custo)/i.test(texto)) return "disse que a primeira aula é gratuita";
     // O robô não mexe no site nem inscreve ninguém (caso real 06/11: "Consegui resolver aqui!").
     if (/\b(consegui resolver|resolvi|j[aá] resolv\w*|corrigi|arrumei|consertei)\b/i.test(texto)) return "disse que resolveu um problema";
     if (/\b(garanto|garanti|reservo|reservei|fiz|fa[çc]o)\b[^.!?\n]{0,25}\b(sua|tua) (vaga|inscri[çc][ãa]o)/i.test(texto)) return "prometeu garantir a vaga ou fazer a inscrição";
@@ -648,10 +655,32 @@ function saudacaoDoHorario(agora = new Date()): string {
     return hora < 12 ? "Bom dia!" : hora < 18 ? "Boa tarde!" : "Boa noite!";
 }
 
-async function decidir(c: any, ev: any, ctx: any, conversa: string, hojeISO: string, retomada: string | null = null, mesmoDia = false) {
-    const { texto: escolas, links, eventos, comTurma, soResponde } = await escolasDaRegiao(c.filiais, hojeISO);
-    const fixo = c.config?.aniversario ? promptAniversario(hojeISO, escolas) : promptFixo(c, ev, hojeISO, escolas);
-    const dinamico = c.config?.aniversario ? promptDinamicoAniversario(ctx, conversa, retomada) : promptDinamico(ctx, conversa, retomada);
+// Inscrição pela conversa: ligada em campanha_parametros, só para evento futuro com código do Ulisses.
+// Vale para o evento da campanha; sem ele (conversa de relacionamento), para a próxima aula experimental
+// ou abertura de turma da escola da pessoa nos próximos 45 dias. Devolve o evento, ou null.
+async function eventoParaInscricao(c: any, ev: any, filialLead: string, hojeISO: string): Promise<any> {
+    if (c.config?.pos_evento || c.config?.aniversario) return null;
+    const { data } = await supabaseAdmin.from("campanha_parametros").select("inscricao_pelo_robo").eq("id", 1).maybeSingle();
+    if (data?.inscricao_pelo_robo === false) return null;
+    if (ev) return ev.evento_id_ulisses && String(ev.data || "") >= hojeISO ? ev : null;
+    if (!filialLead) return null;
+    const ate = new Date(`${hojeISO}T12:00:00Z`); ate.setUTCDate(ate.getUTCDate() + 45);
+    const { data: evs } = await supabaseAdmin.from("eventos")
+        .select("id, filial, nome, tipo, data, hora, link_inscricao, evento_id_ulisses")
+        .eq("filial", filialLead).eq("ativo", true).gte("data", hojeISO).lte("data", ate.toISOString().slice(0, 10))
+        .not("evento_id_ulisses", "is", null).not("link_inscricao", "is", null).order("data");
+    const ehTurma = (e: any) => e.tipo === "Abertura de Turma" || /aula (experimental|inaugural)|nova turma|novas turmas|abertura de turma/i.test(String(e.nome));
+    return (evs || []).find((e: any) => /aula (experimental|inaugural)/i.test(String(e.nome))) || (evs || []).find(ehTurma) || null;
+}
+
+async function decidir(c: any, ev: any, ctx: any, conversa: string, hojeISO: string, retomada: string | null = null, mesmoDia = false, linksFora: { id: string; motivo: string }[] = []): Promise<any> {
+    const { texto: escolas, links, eventos, comTurma, soResponde, primeiraAulaLivre: escolasPrimeiraAula } = await escolasDaRegiao(c.filiais, hojeISO);
+    const evInscricao = linksFora.length ? null : await eventoParaInscricao(c, ev, String(ctx?.lead?.filial || ""), hojeISO);
+    const fixo = c.config?.aniversario ? promptAniversario(hojeISO, escolas) : promptFixo(c, ev, hojeISO, escolas, evInscricao);
+    const avisoLinks = linksFora.length
+        ? `\n\nATENÇÃO (vale mais que tudo): ${linksFora.map((l) => `o link de inscrição com eventoId=${l.id} NÃO está aceitando inscrições agora (${l.motivo})`).join("; ")}. Não envie esse link nem convide para essa atividade. Diga com naturalidade que as inscrições dela estão encerradas e ofereça a próxima atividade da lista da escola (com o link dela), ou, se não houver, diga que avisa quando abrir nova data. Não ofereça fazer a inscrição dela.`
+        : "";
+    const dinamico = (c.config?.aniversario ? promptDinamicoAniversario(ctx, conversa, retomada) : promptDinamico(ctx, conversa, retomada)) + avisoLinks;
     let r = await chamarClaude({ apiKey: ANTHROPIC_API_KEY, modelo: MODELO, blocoCacheavel: fixo, blocoDinamico: dinamico, maxTokens: 700, functionName: "campanha-responder" });
     if (r.erro || !r.texto) r = await chamarClaude({ apiKey: ANTHROPIC_API_KEY, modelo: MODELO_RESERVA, blocoCacheavel: fixo, blocoDinamico: dinamico, maxTokens: 700, functionName: "campanha-responder" });
     if (r.erro || !r.texto) return { erro: r.erro || "resposta_vazia" };
@@ -667,7 +696,7 @@ async function decidir(c: any, ev: any, ctx: any, conversa: string, hojeISO: str
         if (typeof d.resposta === "string") d.resposta = tirarNomeRepetido(d.resposta, nomeCap, conversa);
         if (typeof d.resposta === "string" && d.situacao !== "vai") d.resposta = ajustarEntusiasmo(d.resposta, conversa);
         // Somos a escola: "aí na Cidade Jardim" soa como quem está de fora (30/11/2026, pedido do usuário).
-        if (typeof d.resposta === "string") d.resposta = d.resposta.replace(/(?<!\b(?:e|por|E|Por) )\b([Aa])í (na|no|nas|nos|em)\b/g, (_m, a, p) => `${a === "A" ? "Aqui" : "aqui"} ${p}`);
+        if (typeof d.resposta === "string") d.resposta = d.resposta.replace(/(?<!\b(?:e|por|E|Por) )\b([Aa])í (na|no|nas|nos|em)\b/g, (_m: string, a: string, p: string) => `${a === "A" ? "Aqui" : "aqui"} ${p}`);
         if (typeof d.resposta === "string") d.resposta = corrigirLinksDeAtividades(d.resposta, eventos.filter((e) => e.link));
         if (typeof d.resposta === "string") d.resposta = corrigirDatasDeAtividades(d.resposta, eventos);
         if (typeof d.resposta === "string") d.resposta = corrigirLinkAulaExperimental(d.resposta, eventos, String(ctx?.lead?.filial || ""));
@@ -689,6 +718,22 @@ async function decidir(c: any, ev: any, ctx: any, conversa: string, hojeISO: str
         d.sem_turma_cadastrada = !!escolaConversa && !comTurma.includes(escolaConversa);
         d.valores_permitidos = valoresEmCentavos(fixo + "\n" + String(c.config?.instrucoes || ""));
         d.links_permitidos = [...links, ev?.link_inscricao, c.config?.link_convite, ...(String(c.config?.instrucoes || "").match(/https?:\/\/\S+/g) || [])].filter(Boolean);
+        d.primeira_aula_livre = escolasPrimeiraAula.includes(escolaConversa);
+        d.evento_inscricao = evInscricao;
+        if (!evInscricao) d.inscrever = null;
+        // Link que não aceita mais inscrição (lotado, encerrado): o robô refaz a resposta uma vez
+        // sem ele; se insistir, a resposta é barrada (caso real dez/2026: link inativo 24890).
+        if (typeof d.resposta === "string") {
+            const foraAgora: { id: string; motivo: string }[] = [];
+            for (const id of new Set([...d.resposta.matchAll(/eventoId=(\d+)/g)].map((m: RegExpMatchArray) => m[1]))) {
+                const st = await eventoNoUlisses(supabaseAdmin, Number(id));
+                if (!st.ok) foraAgora.push({ id, motivo: st.motivo || "inscrições encerradas" });
+            }
+            if (foraAgora.length) {
+                if (!linksFora.length) return await decidir(c, ev, ctx, conversa, hojeISO, retomada, mesmoDia, foraAgora);
+                d.link_indisponivel = foraAgora[0].id;
+            }
+        }
         return { decisao: d };
     } catch (e) {
         return { erro: "json_invalido: " + String(e), bruto };
@@ -996,7 +1041,48 @@ async function responder(pessoa: string, mensagemId: number | null, esperaSegund
         if (motivos.length && !d.precisa_humano) alertaAniversario = motivos.join(", ");
     }
     let status = "sem_resposta";
-    let bloqueio = d.resposta ? motivoBloqueioResposta(d.resposta, d.links_permitidos || [], d.valores_permitidos || []) : null;
+    // Inscrição pela conversa: a pessoa mandou nome completo e e-mail. O texto de confirmação é do
+    // código (nunca da IA) e só sai depois que o Ulisses aceitou.
+    let respostaDoSistema = false;
+    if (d.inscrever && d.evento_inscricao) {
+        const ev = d.evento_inscricao;
+        const nomeI = String(d.inscrever.nome || "").trim().replace(/\s+/g, " ");
+        const emailI = String(d.inscrever.email || "").trim().toLowerCase();
+        const primeiro = nomeI.split(" ")[0] ? nomeI.split(" ")[0][0].toUpperCase() + nomeI.split(" ")[0].slice(1).toLowerCase() : "";
+        const quando = `${diaDaSemana(ev.data)}, ${dataBR(ev.data).slice(0, 5)}${ev.hora ? ", às " + String(ev.hora).slice(0, 5) : ""}`;
+        respostaDoSistema = true;
+        if (!nomeCompletoValido(nomeI) || !emailValido(emailI) || !ditoPelaPessoa(emailI, h.texto)) {
+            d.resposta = "Para fazer sua inscrição por aqui preciso do seu nome completo e de um e-mail válido. Pode me mandar?";
+        } else if (d.escola_preferida && d.escola_preferida !== ev.filial) {
+            d.resposta = "Vou ver a inscrição nessa unidade e já te retorno.";
+            d.precisa_humano = true;
+            d.motivo_humano = `Inscrição pedida para outra unidade (${d.escola_preferida}). Dados: ${nomeI}, ${emailI}`;
+        } else {
+            const { data: tel } = await supabaseAdmin.from("leads_inscricoes").select('"pessoaTelefoneDDD", "pessoaTelefoneNumero"').eq("pessoaIdentificador", pessoa).maybeSingle();
+            const res = await inscreverPeloRobo(supabaseAdmin, {
+                pessoa, ev, nome: nomeI, email: emailI, campanha: c.slug,
+                ddd: String(tel?.pessoaTelefoneDDD || "").replace(/\D/g, ""), telefone: String(tel?.pessoaTelefoneNumero || "").replace(/\D/g, ""),
+            });
+            d.inscricao_resultado = { ok: res.ok, ja: !!res.jaInscrita, erro: res.erro || null, email_evento_id: res.emailEventoId ?? null };
+            if (res.ok) {
+                d.situacao = "vai";
+                d.resposta = res.jaInscrita
+                    ? `${primeiro}, você já está na lista de ${ev.nome}. Te esperamos ${quando}!`
+                    : `Pronto, ${primeiro}! Sua inscrição para ${ev.nome} está feita. Te esperamos ${quando}.`;
+                if (!res.jaInscrita) await avisarAtendimentoPendente(`✅ CRM: inscrição feita pelo robô\n${ctx.lead.filial || ""}: ${nomeI} em "${ev.nome}" (${dataBR(ev.data).slice(0, 5)}).${res.emailEventoId ? "" : " O Ulisses aceitou, mas a inscrição ainda não apareceu na lista: conferir."}`);
+                if (!res.jaInscrita) await supabaseAdmin.from("log_atividade").insert({
+                    filial: ctx.lead.filial, acao: "inscricao_pelo_robo", autor: NOME_ATENDENTE, pessoa_ids: [pessoa],
+                    detalhes: { campanha: c.slug, evento: ev.nome, evento_id_ulisses: ev.evento_id_ulisses, email_evento_id: res.emailEventoId ?? null },
+                });
+            } else {
+                d.resposta = `Tentei fazer sua inscrição por aqui e não consegui agora. Vou ver isso e já te retorno.${ev.link_inscricao && !/encerrad|esgotad/i.test(String(res.erro)) ? " Se preferir, o link é " + ev.link_inscricao : ""}`;
+                d.precisa_humano = true;
+                d.motivo_humano = `Inscrição pela conversa não foi feita (${res.erro}). Dados: ${nomeI}, ${emailI}`;
+            }
+        }
+    }
+    let bloqueio = d.resposta && !respostaDoSistema ? motivoBloqueioResposta(d.resposta, d.links_permitidos || [], d.valores_permitidos || [], { primeiraAulaLivre: !!d.primeira_aula_livre }) : null;
+    if (!bloqueio && d.link_indisponivel && !respostaDoSistema) bloqueio = `link de inscrição que não aceita mais inscrições (${d.link_indisponivel})`;
     if (!bloqueio && d.resposta && d.sem_turma_cadastrada && falaDeTurmaNova(d.resposta)) bloqueio = "falou de turma nova sem turma cadastrada na escola";
     if (!bloqueio && d.resposta && c.config?.aniversario) {
         const termo = citaAssuntoDelicado(d.resposta, h.texto);
@@ -1055,7 +1141,9 @@ async function checarInscricoes(prazo: number) {
         const l = ctx?.lead;
         const base = String(l?.como_prefere_ser_chamado || String(l?.pessoaNome || "").trim().split(/\s+/)[0] || "").trim();
         const nome = base ? base.charAt(0).toUpperCase() + base.slice(1).toLowerCase() : "";
-        const texto = `Oi${nome ? ", " + nome : ""}! Deu certo sua inscrição para ${c?.evento_com_artigo || "o evento"}? Se precisar de algum auxílio, é só me avisar! 😊`;
+        const evCheck = c?.evento_id ? await descreverEvento(c.evento_id) : null;
+        const ofereco = c && evCheck && !!(await eventoParaInscricao(c, evCheck, "", hojeBrasilia()));
+        const texto = `Oi${nome ? ", " + nome : ""}! Deu certo sua inscrição para ${c?.evento_com_artigo || "o evento"}? ${ofereco ? "Se preferir, faço por aqui: é só me mandar seu nome completo e seu e-mail." : "Se precisar de algum auxílio, é só me avisar!"} 😊`;
         const envio = await enviar({ pessoaIdentificador: k.pessoa, tipo: "texto", texto });
         await supabaseAdmin.from("campanha_checagens").update({ status: envio.ok ? "enviada" : "falha: " + String(envio.erro || "").slice(0, 150) })
             .eq("campanha_id", k.campanha_id).eq("pessoaIdentificador", k.pessoa).eq("tipo", "inscricao");
@@ -1087,6 +1175,14 @@ Deno.serve(async (req) => {
     try { corpo = await req.json(); } catch { /* */ }
     try {
         if (corpo.acao === "simular") return json({ ok: true, ...(await simular(corpo)) });
+        // Conferência sem efeito: situação do link no Ulisses e, com "evento" (id do CRM), a vaga que seria usada.
+        if (corpo.acao === "ver_link") { const st = await eventoNoUlisses(supabaseAdmin, Number(corpo.evento_id_ulisses)); return json({ disponivel: st.ok, motivo: st.motivo || null, nome: st.dados?.nome || null }); }
+        if (corpo.acao === "ver_inscricao") {
+            const evT = await descreverEvento(Number(corpo.evento));
+            if (!evT) return json({ ok: false, erro: "evento não encontrado" });
+            return json({ ok: true, evento: { nome: evT.nome, filial: evT.filial, data: evT.data }, resultado: await inscreverPeloRobo(supabaseAdmin, {
+                pessoa: String(corpo.pessoa || "teste-sem-cadastro"), ev: evT, nome: "Teste Sem Envio", email: "teste-sem-envio@exemplo.invalid", ddd: "62", telefone: "900000000", simular: true }) });
+        }
         if (corpo.pessoa && corpo.mensagem_id) return json({ ok: true, ...(await responder(String(corpo.pessoa), Number(corpo.mensagem_id), 20)) });
         // Varredura: horário comercial espera 25s depois da última mensagem; fora dele, 2,5 min.
         const espera = horarioComercial() ? 25 : 150;

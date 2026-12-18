@@ -2571,6 +2571,19 @@ async function renderizarListaFiliaisModal() {
                     ${campo('WhatsApp do secretário de abertura de turma', 'Contato da escola para inscrições e assuntos da abertura de turma.', `<input type="text" inputmode="numeric" value="${escapeHTML(f.whatsapp_abertura_turma || '')}" placeholder="5562991234567" onchange="atualizarWhatsappFuncaoFilial(${f.id}, 'whatsapp_abertura_turma', this.value)">`, true)}
                     ${campo('PIN do painel do diretor', 'Com o PIN, o diretor vê nomes e telefones completos no painel da escola e pode agir (não contatar, observação, vagas da turma).', `<button type="button" class="btn-secondary" onclick="definirPinPainelFilial(${JSON.stringify(f.nome).replace(/"/g, '&quot;')})">Definir / redefinir PIN</button> <span class="pin-status" data-filial="${escapeHTML(f.nome)}" style="font-size:12px;color:var(--text-muted);"></span>`, true)}
                 </div>
+                <h4 class="filial-grupo">Respostas do robô</h4>
+                <p class="filial-campo-ajuda">O que estiver preenchido aqui o robô responde sozinho. Em branco, ele diz que vai ver e passa a conversa para a equipe.</p>
+                <div class="filial-grade">
+                    ${campo('Primeira aula sem custo', 'Para quem não pode ir à aula experimental.', `<select onchange="atualizarFichaRoboFilial(${f.id}, 'primeira_aula', this.value)">
+                        <option value="" ${!(f.ficha_robo || {}).primeira_aula ? 'selected' : ''}>Não definido (robô consulta a equipe)</option>
+                        <option value="sim" ${(f.ficha_robo || {}).primeira_aula === 'sim' ? 'selected' : ''}>Pode assistir à primeira aula sem custo</option>
+                        <option value="nao" ${(f.ficha_robo || {}).primeira_aula === 'nao' ? 'selected' : ''}>Não pode: só a aula experimental é gratuita</option>
+                    </select>`, true)}
+                    ${CAMPOS_FICHA_ROBO.map(c => campo(c.rotulo, c.ajuda, `<textarea rows="2" placeholder="${escapeHTML(c.exemplo)}" onchange="atualizarFichaRoboFilial(${f.id}, '${c.chave}', this.value)">${escapeHTML((f.ficha_robo || {})[c.chave] || '')}</textarea>`, true)).join('')}
+                </div>
+                ${((f.ficha_robo || {}).aprendido || []).length ? `<details class="ficha-robo-aprendido"><summary>Respostas guardadas pela equipe (${f.ficha_robo.aprendido.length})</summary>
+                    ${f.ficha_robo.aprendido.map((a, i) => `<div class="ficha-robo-item"><div><strong>${escapeHTML(a.p || '')}</strong><br>${escapeHTML(a.r || '')}<br><span class="filial-campo-ajuda">${escapeHTML(a.por || '')}${a.em ? ' · ' + escapeHTML(String(a.em).slice(0, 10).split('-').reverse().join('/')) : ''}</span></div><button type="button" class="icon-btn danger" title="Apagar esta resposta" onclick="removerAprendidoFichaRobo(${f.id}, ${i})"><i class="fa-solid fa-trash"></i></button></div>`).join('')}
+                </details>` : ''}
                 <h4 class="filial-grupo">WhatsApp oficial da escola</h4>
                 <p class="filial-campo-ajuda">Conecta o número da própria escola ao CRM sem tirá-lo do app WhatsApp Business do celular.</p>
                 <div class="wpp-oficial" data-filial="${escapeHTML(f.nome)}"><span class="filial-campo-ajuda">Carregando...</span></div>
@@ -2780,6 +2793,43 @@ async function atualizarEnderecoFilial(id, novoValor) {
     if (error) avisar('Erro ao salvar: ' + error.message);
 }
 
+
+// Ficha de respostas do robô (filiais.ficha_robo, 18/12/2026): o que a escola responde sobre as
+// perguntas que mais faziam o robô passar a conversa para a equipe.
+const CAMPOS_FICHA_ROBO = [
+    { chave: 'curso_online', rotulo: 'Curso on-line', ajuda: 'Existe? Como funciona?', exemplo: 'Não temos curso on-line; as aulas são presenciais.' },
+    { chave: 'outros_horarios', rotulo: 'Outros dias e horários de aula', ajuda: 'Turmas em outro dia, à tarde, aos sábados.', exemplo: 'Além da turma de quarta às 20h, temos turma aos sábados às 9h.' },
+    { chave: 'proxima_turma', rotulo: 'Próxima turma', ajuda: 'Quando abre a próxima, e o início dos níveis seguintes.', exemplo: 'A próxima turma abre em março de 2027.' },
+    { chave: 'pagamento', rotulo: 'Formas de pagamento', ajuda: '', exemplo: 'Pix, cartão de crédito ou dinheiro, na secretaria.' },
+    { chave: 'outros_cursos', rotulo: 'Outros cursos e atividades', ajuda: 'Oratória, clube de leitura, voluntariado.', exemplo: 'O curso de oratória acontece no primeiro semestre. Clube de leitura toda última sexta do mês.' },
+    { chave: 'videos', rotulo: 'Vídeos e palestras gravadas', ajuda: 'Link do canal ou de palestras.', exemplo: 'https://www.youtube.com/@novaacropole' },
+    { chave: 'estacionamento', rotulo: 'Estacionamento e acesso', ajuda: '', exemplo: 'Há vagas na rua em frente à escola.' },
+    { chave: 'outras', rotulo: 'Outras informações', ajuda: 'Qualquer outra resposta que o robô possa dar.', exemplo: '' },
+];
+
+async function gravarFichaRoboFilial(id, alterar) {
+    // Relê do banco antes de gravar: a equipe pode ter guardado uma resposta pelo WhatsApp neste meio-tempo.
+    const { data, error: e1 } = await window.supabaseClient.from(NOME_TABELA_FILIAIS).select('ficha_robo').eq('id', id).maybeSingle();
+    if (e1) { avisar('Erro ao ler a ficha: ' + e1.message); return null; }
+    const ficha = { ...((data && data.ficha_robo) || {}) };
+    alterar(ficha);
+    const { error } = await window.supabaseClient.from(NOME_TABELA_FILIAIS).update({ ficha_robo: ficha }).eq('id', id);
+    if (error) { avisar('Erro ao salvar: ' + error.message); return null; }
+    const emCache = (typeof filiaisModalCache !== 'undefined' ? filiaisModalCache : []).find(x => x.id === id);
+    if (emCache) emCache.ficha_robo = ficha;
+    return ficha;
+}
+
+async function atualizarFichaRoboFilial(id, chave, valor) {
+    valor = String(valor || '').trim();
+    await gravarFichaRoboFilial(id, (ficha) => { if (valor) ficha[chave] = valor; else delete ficha[chave]; });
+}
+
+async function removerAprendidoFichaRobo(id, indice) {
+    if (!confirm('Apagar esta resposta? O robô deixa de usá-la.')) return;
+    const ficha = await gravarFichaRoboFilial(id, (f) => { f.aprendido = (f.aprendido || []).filter((_, i) => i !== indice); });
+    if (ficha && typeof abrirGerenciarFiliais === 'function') abrirGerenciarFiliais();
+}
 
 async function atualizarHorarioAulasFilial(id, novoValor) {
     novoValor = novoValor.trim();

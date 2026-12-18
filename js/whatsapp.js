@@ -1921,6 +1921,7 @@ function criarChatController({ messagesId, inputAreaId }) {
         if (error || !data?.ok) rascunhos.set(String(destinoEnvio), texto);
         else {
             rascunhos.delete(String(destinoEnvio));
+            guardarRespostaParaRoboSePedido(destinoEnvio, texto).catch(e => console.warn('Ficha do robô:', e.message));
             // Move quem RECEBEU a mensagem, mesmo que a pessoa já tenha
             // aberto outra conversa enquanto o envio terminava.
             moverParaAbordagemAposEnvio(destinoEnvio).catch(e => console.warn('Erro ao mover lead pra Abordagem após envio:', e.message));
@@ -5669,10 +5670,11 @@ async function atualizarBotaoRoboWpp(leadId, containerId) {
     const alvo = document.getElementById(containerId);
     if (!alvo || !leadId) return;
     const { data: l } = await window.supabaseClient.from('leads_inscricoes')
-        .select('robo_pausado_em, robo_pausado_por, robo_pausa_manual').eq('pessoaIdentificador', leadId).maybeSingle();
+        .select('robo_pausado_em, robo_pausado_por, robo_pausa_manual, lembrete_nota, filial').eq('pessoaIdentificador', leadId).maybeSingle();
     const { data: motivoFora } = await window.supabaseClient.rpc('crm_robo_fora_motivo', { p_pid: String(leadId) });
     const el = document.getElementById(containerId);
     if (!el) return;
+    mostrarDuvidaDoRoboWpp(leadId, containerId, l);
     if (l?.robo_pausado_em && !l.robo_pausa_manual && motivoFora) {
         el.innerHTML = `<button class="btn-toggle" style="font-size:10.5px; padding:3px 8px; background:#fef3c7; color:#92400e; border-color:#f59e0b;" title="${escapeHTML(l.robo_pausado_por || 'Equipe')} entrou na conversa. O robô volta sozinho depois de 1 h sem mensagens. Clique para religar agora." onclick="alternarRoboWpp('${leadId}', false, '${containerId}')"><i class="fa-solid fa-hourglass-half"></i> Robô em espera (volta após 1 h sem mensagens) · Religar</button>`;
     } else if (l?.robo_pausado_em && l.robo_pausa_manual) {
@@ -5681,6 +5683,47 @@ async function atualizarBotaoRoboWpp(leadId, containerId) {
     } else {
         el.innerHTML = `<button class="btn-toggle" style="font-size:10.5px; padding:3px 8px; background:#dcfce7; color:#166534; border-color:#22c55e;" title="O robô responde esta conversa sozinho. Clique para pausar até religar (quando você manda uma mensagem ele espera 1 h sem mensagens para voltar)." onclick="alternarRoboWpp('${leadId}', true, '${containerId}')"><i class="fa-solid fa-robot"></i> Robô ligado · Pausar</button>`;
     }
+}
+
+// Dúvida que o robô não soube responder (18/12/2026): quando ele passa a conversa para a equipe,
+// o motivo aparece aqui com a opção de guardar a resposta na ficha da escola (filiais.ficha_robo).
+// Com a caixa marcada, a próxima mensagem de texto enviada nesta conversa vira resposta do robô
+// para a mesma pergunta nas próximas conversas daquela escola.
+const wppDuvidasDoRobo = new Map(); // leadId -> { pergunta, filial, guardar }
+function mostrarDuvidaDoRoboWpp(leadId, containerId, l) {
+    const idCaixa = containerId + 'Duvida';
+    document.getElementById(idCaixa)?.remove();
+    const nota = String(l?.lembrete_nota || '');
+    const pergunta = nota.replace(/^Campanha [^:]*: /, '').trim();
+    const ehDuvida = l?.robo_pausado_em && !l.robo_pausa_manual && /^Passado para atendente/.test(String(l.robo_pausado_por || ''))
+        && /^Campanha /.test(nota) && pergunta && !/^(Resposta automática bloqueada|Inscrição pela conversa|Inscrição pedida|pediu atendimento|aniversário)/i.test(pergunta);
+    if (!ehDuvida) { wppDuvidasDoRobo.delete(String(leadId)); return; }
+    const anterior = wppDuvidasDoRobo.get(String(leadId));
+    wppDuvidasDoRobo.set(String(leadId), { pergunta, filial: l.filial || '', guardar: anterior ? anterior.guardar : true });
+    const alvo = document.getElementById(containerId);
+    if (!alvo) return;
+    const caixa = document.createElement('div');
+    caixa.id = idCaixa;
+    caixa.className = 'wpp-duvida-robo';
+    caixa.innerHTML = `<div><i class="fa-solid fa-circle-question"></i> O robô não soube responder: <strong>${escapeHTML(pergunta.slice(0, 220))}</strong></div>
+        <label><input type="checkbox" ${wppDuvidasDoRobo.get(String(leadId)).guardar ? 'checked' : ''} onchange="(wppDuvidasDoRobo.get('${String(leadId).replace(/'/g, '')}') || {}).guardar = this.checked"> Guardar minha próxima resposta para o robô usar em ${escapeHTML(l.filial || 'esta escola')}</label>`;
+    alvo.insertAdjacentElement('afterend', caixa);
+}
+
+async function guardarRespostaParaRoboSePedido(leadId, texto) {
+    const d = wppDuvidasDoRobo.get(String(leadId));
+    if (!d || !d.guardar || !d.filial || !String(texto || '').trim()) return;
+    wppDuvidasDoRobo.delete(String(leadId));
+    document.querySelectorAll('.wpp-duvida-robo').forEach(e => e.remove());
+    const { data: f, error: e1 } = await window.supabaseClient.from('filiais').select('id, ficha_robo').eq('nome', d.filial).maybeSingle();
+    if (e1 || !f) { console.warn('Ficha do robô:', e1?.message || 'filial não encontrada'); return; }
+    const ficha = { ...(f.ficha_robo || {}) };
+    const autor = (typeof obterNomeAtendente === 'function' ? obterNomeAtendente() : '') || 'Equipe';
+    ficha.aprendido = [...(Array.isArray(ficha.aprendido) ? ficha.aprendido : []), { p: d.pergunta.slice(0, 300), r: String(texto).trim().slice(0, 800), em: new Date().toISOString(), por: autor }].slice(-60);
+    const { error } = await window.supabaseClient.from('filiais').update({ ficha_robo: ficha }).eq('id', f.id);
+    if (error) { avisar('A mensagem foi enviada, mas a resposta não foi guardada para o robô: ' + error.message); return; }
+    if (typeof registrarLogAtividade === 'function') registrarLogAtividade('robo_resposta_guardada', { pessoaIds: [leadId], filial: d.filial, detalhes: { pergunta: d.pergunta.slice(0, 200) } });
+    avisar(`Resposta guardada: o robô passa a responder isso sozinho em ${d.filial}. Para rever ou apagar: Gerenciar Filiais > Respostas do robô.`, 'sucesso');
 }
 
 async function alternarRoboWpp(leadId, pausar, containerId) {

@@ -12179,3 +12179,40 @@ falhas/dia, liberava por engano quando a consulta falhava e não segurava os par
   o número do CRM é o que está parado) e, quando a agência volta, chama `parabenizar-aniversariantes`.
 - `parabenizar-aniversariantes`: com a agência bloqueada não envia (`adiado`); sai quando o número voltar, no mesmo dia.
 - Não coberto: `portal-disparo`/`portal-responder` (têm tratamento próprio do 131042) e envios manuais.
+
+## Robô das campanhas: ficha da escola, inscrição pela conversa, link conferido, lembrete (18/12/2026)
+
+Pedido do dono: melhorar a comunicação com os leads só pelo robô. Levantamento de 45 dias: 1.054 pessoas
+conversaram, 98 disseram "vou", só 16 delas se inscreveram; quase toda passagem para a equipe era falta de dado
+cadastrado. `migracao_robo_ficha_inscricao.sql` (JÁ RODADA).
+- **Ficha de respostas** (`filiais.ficha_robo`, Gerenciar Filiais > "Respostas do robô", `CAMPOS_FICHA_ROBO` em
+  `js/app.js` = `CAMPOS_FICHA` em `_shared/robo-escola.ts`): curso on-line, outros horários, próxima turma, pagamento,
+  outros cursos, vídeos, estacionamento, outras, e `primeira_aula` (sim/nao/vazio). Preenchido = o robô responde
+  sozinho (`textoFichaEscola()` entra na lista de escolas do prompt); vazio = segue passando para a equipe. Com
+  `primeira_aula='sim'` a trava "disse que a primeira aula é gratuita" não se aplica. AINDA VAZIA em todas as escolas.
+- **Resposta da equipe vira resposta do robô:** quando o robô passou a conversa ("Passado para atendente"), o
+  cabeçalho do chat mostra a dúvida e a caixa "Guardar minha próxima resposta para o robô" (marcada por padrão;
+  `mostrarDuvidaDoRoboWpp()`/`guardarRespostaParaRoboSePedido()`, `js/whatsapp.js`). A resposta entra em
+  `ficha_robo.aprendido` ({p, r, em, por}); rever/apagar em Gerenciar Filiais.
+- **Inscrição pela conversa** (`inscreverPeloRobo()`, `_shared/robo-escola.ts`; chave geral
+  `campanha_parametros.inscricao_pelo_robo`): vale para o evento da campanha ou, em conversa de relacionamento, para a
+  próxima aula experimental/abertura de turma da escola da pessoa em 45 dias (`eventoParaInscricao()`). A IA só devolve
+  `inscrever: {nome, email}` (escritos pela pessoa; conferido por `ditoPelaPessoa`); o código acha a vaga da escola em
+  `GET /evento/{id}` (`vagaDaEscola()`: nome + mesma data, exatamente 1 candidato), chama `POST /salvarInscricaoV2`
+  (`pontoConversao: "whatsapp-crm"`, `utmSource: "crm-robo"`), localiza a inscrição por `filtrarEmails`, grava
+  `robo_inscricoes` (índice único pessoa+evento), `ulisses_inscricoes_evento` e `evento_leads` (ulisses/confirmado).
+  O texto de confirmação é fixo do código; falha vira "vou ver e já te retorno" + atendente. Cada inscrição avisa o
+  admin (CallMeBot). Conferir sem efeito: `{acao:"ver_inscricao", evento:<id do CRM>}` e
+  `{acao:"ver_link", evento_id_ulisses}` no `campanha-responder`. Testado só em simulação (vaga achada nas 7 escolas do
+  evento 24892); a primeira inscrição real ainda não aconteceu.
+- **Link conferido antes de enviar** (`eventoNoUlisses()`, memória de 10 min): evento inativado (200 com
+  `msgIndisponivel`), lotado (400) ou sem filial ativa = a IA refaz a resposta uma vez sem o link; se insistir, a
+  resposta é barrada. Falha de rede não conta como indisponível.
+- **Lembrete de evento** (`lembrete-evento-confirmado`, cron 10h religado): todos os inscritos de amanhã (confirmados
+  ou `origem='ulisses'`); janela aberta = texto livre; fora dela = modelo `lembrete_evento` (UTILITY), até 60/dia, não
+  sai com o pagamento do número pendente (`whatsapp_pagamento`). O `whatsapp-send` ainda aplica as regras de contato de
+  modelo (aluno ativo etc.). Pós-evento ("conseguiu ir?") já sai pelas campanhas contínuas (`pergunta_presenca_evento`).
+- **Apresentação com pergunta e botões:** modelo `contato_inicial_pergunta` (MARKETING, botões "Pode sim", "Agora não",
+  "Parar mensagens"; criado na Meta em 18/12, em análise). `config.template_fallback_b` nas contínuas: metade das
+  apresentações (final par do código da pessoa) usa o novo, só depois de aprovado (`aprovadoNaAgencia()`, sai só pelo
+  número da agência até ser copiado para os números extras). Comparar respostas dos dois antes de trocar de vez.
