@@ -827,7 +827,34 @@ async function avisarPagamento() {
 // a Meta aceita o envio e só avisa a falha depois, pelo webhook. Convite nessa situação volta para a fila.
 const RE_FALHA_TEMPORARIA = /131042|130429|131056|payment|eligibility|rate limit/i;
 
+// Dias sem envio de campanha (campanha_parametros.dias_sem_envio, datas AAAA-MM-DD de Brasília): feriados em que
+// o dono pediu para não mandar convite. Respostas do robô continuam. Sem conseguir ler, não bloqueia.
+async function diasSemEnvio(): Promise<Set<string>> {
+    const { data } = await supabaseAdmin.from("campanha_parametros").select("dias_sem_envio").eq("id", 1).maybeSingle();
+    return new Set<string>((data?.dias_sem_envio || []).map((d: string) => String(d).slice(0, 10)));
+}
+function proximoDiaComEnvio(aPartirDe: string, parados: Set<string>): string {
+    let d = aPartirDe;
+    for (let i = 0; i < 30 && parados.has(d); i++) d = somarDias(d, 1);
+    return d;
+}
+
 async function enviar() {
+    {
+        const parados = await diasSemEnvio().catch(() => new Set<string>());
+        const hoje = hojeBrasilia();
+        if (parados.has(hoje)) {
+            // Tudo o que está na fila para hoje vai para o próximo dia com envio, espalhado em 90 min.
+            const volta = proximoDiaComEnvio(hoje, parados);
+            const { data: fila } = await supabaseAdmin.from("campanha_fila").select("id").eq("status", "pendente")
+                .lt("agendado_para", instanteBrasilia(somarDias(hoje, 1), "00:00").toISOString()).limit(1000);
+            for (const f of fila || []) {
+                const quando = instanteBrasilia(volta, "08:30").getTime() + (Number(f.id) % 90) * 60_000;
+                await supabaseAdmin.from("campanha_fila").update({ agendado_para: new Date(quando).toISOString() }).eq("id", f.id);
+            }
+            return [{ status: "dia_sem_envio", adiados: fila?.length || 0, volta }];
+        }
+    }
     const { data: revertidos, error: erroRev } = await supabaseAdmin.rpc("campanha_reverter_falhas_temporarias");
     if (erroRev) console.warn("reverter falhas temporárias:", erroRev.message);
     else if (revertidos) console.log(`${revertidos} convite(s) com falha temporária voltaram para a fila`);
@@ -1116,6 +1143,9 @@ Deno.serve(async (req) => {
     try { corpo = await req.json(); } catch { /* corpo vazio */ }
     try {
         if (corpo.acao === "planejar") {
+            if (!corpo.forcar && (await diasSemEnvio().catch(() => new Set<string>())).has(hojeBrasilia())) {
+                return json({ ok: true, dia_sem_envio: true });
+            }
             const saida = [];
             const pool = await numerosDoPool({ ajustar: true });
             const qualidade = pool[0].qualidade;
