@@ -75,7 +75,7 @@ import { chamarClaude } from "../_shared/anthropic.ts";
 import { montarHistoricoWpp } from "../_shared/historico-wpp.ts";
 // Detecção compartilhada (campanha) + a saudação "Você iniciou uma conversa com..." tratada em ehSaudacaoAutomaticaPortal.
 import { ehRespostaAutomatica } from "../_shared/resposta-automatica.ts";
-import { chamarPortal, chaveTelefone, contatoDoPortal, MODELO_CONTRIBUICAO_RECEBIDA, MODELO_CONVITE_PORTAL, MODELO_PIX_CARRINHO_EM_ABERTO, MODELO_PIX_EM_ABERTO, MODELO_PIX_ESCOLHA_MESES, MODELO_PORTAL, MODELO_ULTIMO_DIA_DESCONTO, NOME_ROBO_PORTAL } from "../_shared/portal.ts";
+import { chamarPortal, chaveTelefone, contatoDoPortal, MODELO_CONTRIBUICAO_RECEBIDA, MODELO_CONVITE_PORTAL, MODELO_PIX_CARRINHO_EM_ABERTO, MODELO_PIX_EM_ABERTO, MODELO_PIX_ESCOLHA_MESES, MODELO_PORTAL, MODELO_RETORNO_ATENDIMENTO, MODELO_ULTIMO_DIA_DESCONTO, NOME_ROBO_PORTAL } from "../_shared/portal.ts";
 import { NOME_TABELA_LEADS, NOME_TABELA_MENSAGENS } from "../_shared/supabaseAdmin.ts";
 import { temTagNaoContatar } from "../_shared/preferencia-contato.ts";
 import { GRAPH_VERSION, PHONE_ID_PADRAO, TOKEN_PADRAO } from "../_shared/whatsapp-numeros.ts";
@@ -1049,6 +1049,26 @@ const DEFINICAO_MODELO_ULTIMO_DIA = {
     ],
 };
 
+// Retorno neutro fora da janela (18/12/2026, dono: "crie o template neutro de retorno e submeta à Meta"). UTILITY, só o nome
+// como variável; não afirma nada sobre pagamento. A resposta da pessoa reabre a janela de 24 h para a equipe escrever.
+// Criado à mão: {acao:"criar_modelo", modelo:"retorno"}; situação: {acao:"status_modelo", modelo:"retorno"}.
+const DEFINICAO_MODELO_RETORNO = {
+    name: MODELO_RETORNO_ATENDIMENTO,
+    language: "pt_BR",
+    category: "UTILITY",
+    components: [
+        {
+            type: "BODY",
+            text: "Olá, {{1}}! Recebemos a sua mensagem no atendimento do Portal do Aluno e a equipe está conferindo. Se quiser acrescentar algo, é só responder aqui.",
+            example: { body_text: [["Maria"]] },
+        },
+        {
+            type: "BUTTONS",
+            buttons: [{ type: "QUICK_REPLY", text: "Falar com atendente" }],
+        },
+    ],
+};
+
 // Modelos criados uma única vez na rodada do cron: definição, o que dizer ao administrador e o apelido de criar_modelo.
 const MODELOS_AUTOMATICOS = [
     { definicao: DEFINICAO_MODELO_PIX, rotulo: "aviso de Pix em aberto", apelido: "pix", prefixo: "" },
@@ -1320,8 +1340,8 @@ Deno.serve(async (req) => {
             const lido = await lerComprovante(String(corpo.url), corpo.pdf === true);
             return json({ ok: true, ligado: LER_COMPROVANTE, lido, conferencia: lido ? conferirComprovante(lido, corpo.aluno ?? { contribuicaoMensal: 180, mesesEmAtraso: ["julho/2026", "novembro/2026"] }) : null });
         }
-        if (corpo.acao === "criar_modelo") return json(await criarModelo(corpo.modelo === "pix" ? DEFINICAO_MODELO_PIX : corpo.modelo === "pix_carrinho" ? DEFINICAO_MODELO_PIX_CARRINHO : corpo.modelo === "convite" ? DEFINICAO_MODELO_CONVITE : corpo.modelo === "contribuicao_recebida" ? DEFINICAO_MODELO_CONTRIBUICAO_RECEBIDA : corpo.modelo === "aviso_dono" ? DEFINICAO_MODELO_AVISO_DONO : corpo.modelo === "pix_escolha" ? DEFINICAO_MODELO_PIX_ESCOLHA : corpo.modelo === "ultimo_dia" ? DEFINICAO_MODELO_ULTIMO_DIA : DEFINICAO_MODELO));
-        if (corpo.acao === "status_modelo") return json(await statusModelo(corpo.modelo === "pix" ? MODELO_PIX_EM_ABERTO : corpo.modelo === "pix_carrinho" ? MODELO_PIX_CARRINHO_EM_ABERTO : corpo.modelo === "convite" ? MODELO_CONVITE_PORTAL : corpo.modelo === "contribuicao_recebida" ? MODELO_CONTRIBUICAO_RECEBIDA : corpo.modelo === "aviso_dono" ? MODELO_AVISO_DONO : corpo.modelo === "pix_escolha" ? MODELO_PIX_ESCOLHA_MESES : corpo.modelo === "ultimo_dia" ? MODELO_ULTIMO_DIA_DESCONTO : MODELO_PORTAL).then(async (r) => {
+        if (corpo.acao === "criar_modelo") return json(await criarModelo(corpo.modelo === "pix" ? DEFINICAO_MODELO_PIX : corpo.modelo === "pix_carrinho" ? DEFINICAO_MODELO_PIX_CARRINHO : corpo.modelo === "convite" ? DEFINICAO_MODELO_CONVITE : corpo.modelo === "contribuicao_recebida" ? DEFINICAO_MODELO_CONTRIBUICAO_RECEBIDA : corpo.modelo === "aviso_dono" ? DEFINICAO_MODELO_AVISO_DONO : corpo.modelo === "pix_escolha" ? DEFINICAO_MODELO_PIX_ESCOLHA : corpo.modelo === "ultimo_dia" ? DEFINICAO_MODELO_ULTIMO_DIA : corpo.modelo === "retorno" ? DEFINICAO_MODELO_RETORNO : DEFINICAO_MODELO));
+        if (corpo.acao === "status_modelo") return json(await statusModelo(corpo.modelo === "pix" ? MODELO_PIX_EM_ABERTO : corpo.modelo === "pix_carrinho" ? MODELO_PIX_CARRINHO_EM_ABERTO : corpo.modelo === "convite" ? MODELO_CONVITE_PORTAL : corpo.modelo === "contribuicao_recebida" ? MODELO_CONTRIBUICAO_RECEBIDA : corpo.modelo === "aviso_dono" ? MODELO_AVISO_DONO : corpo.modelo === "pix_escolha" ? MODELO_PIX_ESCOLHA_MESES : corpo.modelo === "ultimo_dia" ? MODELO_ULTIMO_DIA_DESCONTO : corpo.modelo === "retorno" ? MODELO_RETORNO_ATENDIMENTO : MODELO_PORTAL).then(async (r) => {
             // registrar=true grava a resposta em log_atividade (quem chama pelo banco, sem ler a resposta, consulta ali).
             if (corpo.registrar === true) await supabaseAdmin.from("log_atividade").insert({ filial: "GLOBAL", acao: "modelo_whatsapp_status", autor: "portal-responder", pessoa_ids: [], detalhes: { modelo: corpo.modelo ?? null, resposta: r } }).then(() => {}, () => {});
             return r;

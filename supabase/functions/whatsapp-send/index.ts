@@ -12,7 +12,7 @@ import { motivoBloqueioContato, motivoIntegridadeContato, temTagNaoContatar, TEX
 import { motivoRascunhoAgente } from "../_shared/rascunho-agente.mjs";
 import { aplicarReacao } from "../_shared/reacoes.ts";
 import { bloqueioDoNumero, GRAPH_VERSION, numeroParaNovaMensagem, numeroValidoParaCampanha, tokenDoNumero } from "../_shared/whatsapp-numeros.ts";
-import { chaveTelefone, envioDeHumano, MODELO_PORTAL } from "../_shared/portal.ts";
+import { chaveTelefone, envioDeHumano, MODELO_PORTAL, MODELO_RETORNO_ATENDIMENTO } from "../_shared/portal.ts";
 import { ehChamadaDeServidor, ehChamadaDoPortal } from "../_shared/autorizacao.ts";
 
 function json(body: unknown, status = 200) {
@@ -110,7 +110,8 @@ Deno.serve(async (req) => {
     // login passar para o Supabase Auth (decisão do dono pendente).
     if (origemEnvio === "aviso_dono" && !ehChamadaDeServidor(req) && !ehChamadaDoPortal(req)) return json({ ok: false, erro: "nao_autorizado" }, 401);
     if (!pessoaIdentificador && tipo !== "texto" && !envioPortal) return json({ ok: false, erro: "tipo_exige_lead" }, 400);
-    if (envioPortal && tipo === "template" && templateNome !== MODELO_PORTAL) return json({ ok: false, erro: "modelo_nao_permitido", detalhe: { message: "Na seção Portal só o modelo do Portal pode ser enviado." } }, 400);
+    // 18/12/2026: além do aviso, o retorno neutro (portal_retorno_atendimento) pode sair na seção Portal fora da janela de 24 h.
+    if (envioPortal && tipo === "template" && templateNome !== MODELO_PORTAL && templateNome !== MODELO_RETORNO_ATENDIMENTO) return json({ ok: false, erro: "modelo_nao_permitido", detalhe: { message: "Na seção Portal só os modelos do Portal (aviso e retorno) podem ser enviados." } }, 400);
     if (tipo === "texto" && !texto?.trim()) return json({ ok: false, erro: "texto_vazio" }, 400);
     if (tipo === "template" && !templateNome) return json({ ok: false, erro: "template_nome_faltando" }, 400);
     if (tipo === "imagem" && !imagemUrl?.trim()) return json({ ok: false, erro: "imagem_url_faltando" }, 400);
